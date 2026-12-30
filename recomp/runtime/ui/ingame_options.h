@@ -68,7 +68,12 @@ IngameLogicAction ingame_logic_event(IngameInputState *st, IngameLogicEventKind 
                                      bool has_subpage_back);
 IngameLogicAction ingame_logic_ptr_click(IngameInputState *st, const IngameBtnRect *rect, float px, float py,
                                          uint64_t now_ms, bool f1_open);
+IngameLogicAction ingame_logic_touch_down(IngameInputState *st, const IngameBtnRect *rect, float norm_x, float norm_y,
+                                          float disp_w, float disp_h, uint64_t now_ms, bool f1_open);
+bool ingame_logic_pre_cancel_event(IngameInputState *st, bool is_down, bool is_up, uint64_t now_ms, bool f1_open);
 void ingame_logic_close(IngameInputState *st, uint64_t now_ms, bool cancel_still_down);
+const char *ingame_glyph_confirm(int fam, bool ab_swap);
+const char *ingame_glyph_back(int fam, bool ab_swap);
 
 // Runtime UI entry points (runtime/ui/ingame_options.mm & menu.mm)
 bool ingame_options_is_open(void);

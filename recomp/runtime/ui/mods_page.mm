@@ -126,6 +126,12 @@ static int g_mod = -1;         // the installed mod whose page is open
 static int g_gb = 0;           // the GameBanana mod whose page is open (its id)
 static int g_gb_file;
 static bool g_ask_remove;
+
+bool mods_page_back(void) {
+    if (g_mod >= 0) { g_mod = -1; g_ask_remove = false; return true; }
+    if (g_gb) { g_gb = 0; return true; }
+    return false;
+}
 static char g_note[300];       // the last action's outcome (turned off another mod, installed...)
 static char g_search[96], g_gb_search[96];
 static bool g_gb_loaded;

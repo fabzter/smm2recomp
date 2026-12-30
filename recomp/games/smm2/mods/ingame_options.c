@@ -27,6 +27,7 @@ extern uint64_t renderer_present_count(void);
 
 #define OPT_MOVE_COOLDOWN_NS 45000000ull  // 45 ms between cursor-move chirps
 #define OPT_STALE_FRAMES     5ull
+#define OPT_UI_SFX_VOL       0.25f        // matched to SMM2 menu mix alongside smm1_audio SMM1_COSTUME_MIX
 
 static atomic_bool g_opt_visible = false;
 static atomic_uint_fast32_t g_opt_alpha_bits = 0;
@@ -70,7 +71,10 @@ static void read_guest_ascii(uint64_t addr, char *out, size_t cap) {
     out[cap - 1] = '\0';
 }
 
+static void ensure_sfx_preload_async(void);
+
 static void opt_seq_cappear(Cpu *c) {
+    ensure_sfx_preload_async();
     uint64_t self = c->x[0];
     guest_call_orig(c, OPT_SEQ_CAPPEAR);
     uint32_t sub = on_heap(self) ? g32(self + 0x280ull) : 0;
@@ -260,6 +264,7 @@ static const SfxSpec k_sfx_specs[] = {
 
 static pthread_mutex_t g_sfx_mu = PTHREAD_MUTEX_INITIALIZER;
 static bool g_sfx_loaded = false;
+static bool g_sfx_preload_started = false;
 static SPcm *g_sfx_pcm[sizeof(k_sfx_specs) / sizeof(k_sfx_specs[0])];
 static uint64_t g_last_move_ns = 0;
 
@@ -288,6 +293,31 @@ static void ensure_sfx_loaded_locked(void) {
     g_sfx_loaded = true;
 }
 
+static void *sfx_preload_worker(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&g_sfx_mu);
+    ensure_sfx_loaded_locked();
+    pthread_mutex_unlock(&g_sfx_mu);
+    return NULL;
+}
+
+static void ensure_sfx_preload_async(void) {
+    pthread_mutex_lock(&g_sfx_mu);
+    bool should_spawn = !g_sfx_loaded && !g_sfx_preload_started;
+    if (should_spawn) g_sfx_preload_started = true;
+    pthread_mutex_unlock(&g_sfx_mu);
+    if (!should_spawn) return;
+
+    pthread_t th;
+    if (pthread_create(&th, NULL, sfx_preload_worker, NULL) == 0) {
+        pthread_detach(th);
+    } else {
+        pthread_mutex_lock(&g_sfx_mu);
+        g_sfx_preload_started = false;
+        pthread_mutex_unlock(&g_sfx_mu);
+    }
+}
+
 void game_ui_sfx(int sfx) {
     if (sfx <= UI_SFX_NONE || (size_t)sfx >= sizeof(k_sfx_specs) / sizeof(k_sfx_specs[0])) return;
 
@@ -304,7 +334,7 @@ void game_ui_sfx(int sfx) {
     }
     pthread_mutex_unlock(&g_sfx_mu);
 
-    if (pcm) smm1_play_vol(pcm, 0.85f);
+    if (pcm) smm1_play_vol(pcm, OPT_UI_SFX_VOL);
 }
 
 __attribute__((constructor)) static void ingame_options_register(void) {

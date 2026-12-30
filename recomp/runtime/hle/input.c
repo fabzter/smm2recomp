@@ -1053,8 +1053,8 @@ static void fill_state(Cpu *c, uint8_t *s, uint32_t id, bool single) {
     stick_deadzone(&prx, &pry, g_settings.stick_deadzone_r);
     int32_t lx = clamp_axis((menu ? 0 : (btn_nav ? 0 : key_lx + plx) + touch_lx) + script_lx);
     int32_t ly = clamp_axis((menu ? 0 : (btn_nav ? 0 : key_ly + ply) + touch_ly) + script_ly);
-    int32_t rx = clamp_axis((menu ? 0 : key_rx + prx) + script_rx);
-    int32_t ry = clamp_axis((menu ? 0 : key_ry + pry) + script_ry);
+    int32_t rx = clamp_axis((menu ? 0 : (btn_nav ? 0 : key_rx + prx)) + script_rx);
+    int32_t ry = clamp_axis((menu ? 0 : (btn_nav ? 0 : key_ry + pry)) + script_ry);
     extern bool mirror_input(void);  // mirror mode, the world on screen (runtime/hle/mirror.c): left and right swap
     bool mirrored = !menu && mirror_input();
     if (mirrored) {
@@ -1064,7 +1064,7 @@ static void fill_state(Cpu *c, uint8_t *s, uint32_t id, bool single) {
     }
     // d-pad / arrow keys walk (setting) while the stick is at rest. "At rest" has a dead zone: a controller's stick
     // never reads exactly 0 (a DualSense rests at a few hundred), which used to turn the d-pad off altogether.
-    if (!menu && g_settings.dpad_move && (int64_t)lx * lx + (int64_t)ly * ly < 8000ll * 8000) {
+    if (!pad_masked && g_settings.dpad_move && (int64_t)lx * lx + (int64_t)ly * ly < 8000ll * 8000) {
         uint64_t d = key_buttons | pad_buttons | script_buttons;
         int dx = (int)((d >> BTN_RIGHT) & 1) - (int)((d >> BTN_LEFT) & 1);
         if (mirrored) dx = -dx;

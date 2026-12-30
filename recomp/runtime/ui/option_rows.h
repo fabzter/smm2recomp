@@ -15,6 +15,7 @@
 #include <stddef.h>
 
 void opt_begin(const char *id, float scale);
+void opt_reset_next_scroll(void);
 void opt_set_scale(float scale);
 // Toggle SMM2 native cream/yellow/red row styling and UI SFX emission (false = F1 Default/NES theme).
 void opt_set_ingame_style(bool on);

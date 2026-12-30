@@ -165,3 +165,33 @@ IngameLogicAction ingame_logic_ptr_click(IngameInputState *st, const IngameBtnRe
     if (st->btn_focused) st->btn_focused = false;
     return INGAME_ACT_PASS;
 }
+
+IngameLogicAction ingame_logic_touch_down(IngameInputState *st, const IngameBtnRect *rect, float norm_x, float norm_y,
+                                          float disp_w, float disp_h, uint64_t now_ms, bool f1_open) {
+    if (!st || disp_w <= 0.0f || disp_h <= 0.0f) return st && st->open ? INGAME_ACT_CONSUME : INGAME_ACT_PASS;
+    return ingame_logic_ptr_click(st, rect, norm_x * disp_w, norm_y * disp_h, now_ms, f1_open);
+}
+
+bool ingame_logic_pre_cancel_event(IngameInputState *st, bool is_down, bool is_up, uint64_t now_ms, bool f1_open) {
+    if (!st) return false;
+    if (is_up) {
+        return ingame_logic_event(st, INGAME_EV_CANCEL_UP, now_ms, f1_open, false) == INGAME_ACT_CONSUME;
+    }
+    if (is_down && st->open) {
+        st->cancel_held = true;
+        return false;  // let ImGui observe the press and close/back cleanly
+    }
+    return false;
+}
+
+const char *ingame_glyph_confirm(int fam, bool ab_swap) {
+    if (fam == 1) return ab_swap ? "A" : "B";
+    if (fam == 2) return ab_swap ? "X" : "O";
+    return ab_swap ? "B" : "A";
+}
+
+const char *ingame_glyph_back(int fam, bool ab_swap) {
+    if (fam == 1) return ab_swap ? "B" : "A";
+    if (fam == 2) return ab_swap ? "O" : "X";
+    return ab_swap ? "A" : "B";
+}

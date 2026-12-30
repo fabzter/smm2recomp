@@ -2,6 +2,7 @@
 // `make -C recomp test-ingame-options-logic`.
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "../runtime/ui/ingame_options.h"
 
@@ -115,11 +116,55 @@ static void test_focused_button_isolation_and_nav(void) {
     CHECK(!st.btn_focused, "losing btn_visible clears btn_focused");
 }
 
+static void test_pre_cancel_while_open_and_touch(void) {
+    // Reproduces Critical #1: pressing B/Esc while open must record cancel_held so ImGui close arms debounce
+    IngameInputState st = {0};
+    st.btn_visible = true;
+    st.open = true;
+    bool consumed = ingame_logic_pre_cancel_event(&st, true, false, 1000, false);
+    CHECK(!consumed, "cancel down while open passes through to ImGui");
+    CHECK(st.cancel_held, "cancel_held recorded while open");
+    ingame_logic_close(&st, 1016, st.cancel_held);
+    CHECK(ingame_logic_capturing(&st, 1032), "capturing holds after ImGui close until cancel release");
+    consumed = ingame_logic_pre_cancel_event(&st, false, true, 1050, false);
+    CHECK(consumed && !ingame_logic_capturing(&st, 1051), "cancel release ends debounce and consumes");
+
+    // Reproduces Critical #3: touchscreen FINGER_DOWN hitting entry button opens & consumes
+    IngameInputState tst = {0};
+    tst.btn_visible = true;
+    IngameBtnRect r = ingame_btn_project_rect(0.0f, 0.0f, 1.0f, 1.0f, 3440.0f, 1440.0f,
+                                              -370.0f, -290.0f, 260.0f, 68.0f);
+    float nx = (r.x + r.w * 0.5f) / 3440.0f;
+    float ny = (r.y + r.h * 0.5f) / 1440.0f;
+    CHECK(ingame_logic_touch_down(&tst, &r, nx, ny, 3440.0f, 1440.0f, 2000, false) == INGAME_ACT_OPENED && tst.open,
+          "touch tap on entry button opens In-Game Options");
+    CHECK(ingame_logic_touch_down(&tst, &r, nx, ny, 3440.0f, 1440.0f, 2010, false) == INGAME_ACT_CONSUME,
+          "touch while open consumes event");
+}
+
+static void test_controller_prompt_glyphs(void) {
+    // Reproduces Critical #2: EAST is confirm when !ab_swap, SOUTH is confirm when ab_swap
+    CHECK(strcmp(ingame_glyph_confirm(0, false), "A") == 0 && strcmp(ingame_glyph_back(0, false), "B") == 0,
+          "Nintendo default glyphs");
+    CHECK(strcmp(ingame_glyph_confirm(0, true), "B") == 0 && strcmp(ingame_glyph_back(0, true), "A") == 0,
+          "Nintendo swapped glyphs");
+    CHECK(strcmp(ingame_glyph_confirm(1, false), "B") == 0 && strcmp(ingame_glyph_back(1, false), "A") == 0,
+          "Xbox default glyphs (EAST=B confirms, SOUTH=A backs)");
+    CHECK(strcmp(ingame_glyph_confirm(1, true), "A") == 0 && strcmp(ingame_glyph_back(1, true), "B") == 0,
+          "Xbox swapped glyphs (SOUTH=A confirms, EAST=B backs)");
+    CHECK(strcmp(ingame_glyph_confirm(2, false), "O") == 0 && strcmp(ingame_glyph_back(2, false), "X") == 0,
+          "PlayStation default glyphs (EAST=O confirms, SOUTH=X backs)");
+    CHECK(strcmp(ingame_glyph_confirm(2, true), "X") == 0 && strcmp(ingame_glyph_back(2, true), "O") == 0,
+          "PlayStation swapped glyphs (SOUTH=X confirms, EAST=O backs)");
+}
+
 int main(void) {
     test_post_close_debounce_holds_until_release();
     test_f1_mutual_exclusion();
     test_ultrawide_button_projection();
     test_focused_button_isolation_and_nav();
+    test_pre_cancel_while_open_and_touch();
+    test_controller_prompt_glyphs();
     if (failures) {
         printf("%d FAILURE(S)\n", failures);
         return 1;

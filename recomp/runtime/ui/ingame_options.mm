@@ -31,6 +31,7 @@ bool menu_any_restart_pending(const char **reason_out);
 void rt_request_reboot(int kind);
 }
 bool mods_page_used_back(void);         // runtime/ui/mods_page.mm (C++ linkage)
+bool mods_page_back(void);              // runtime/ui/mods_page.mm (C++ linkage)
 
 static pthread_mutex_t g_ig_lock = PTHREAD_MUTEX_INITIALIZER;
 static IngameInputState g_st;
@@ -40,13 +41,18 @@ static std::atomic<bool> g_shown_atomic{false};
 static std::atomic<bool> g_debounce_atomic{false};
 static std::atomic<float> g_density{1.0f};
 static IngameBtnRect g_last_btn_rect;
+static std::atomic<float> g_last_disp_w{0.0f};
+static std::atomic<float> g_last_disp_h{0.0f};
+static std::atomic<bool> g_ptr_valid{false};
+static std::atomic<float> g_ptr_x{-1.0f};
+static std::atomic<float> g_ptr_y{-1.0f};
 
-static int g_ig_tab = OPT_TAB_GAME;
-static int g_ig_tab_req = -2;
-static int g_ig_focus_tab = -99;
-static int g_ig_focus_frames = 0;
-static bool g_ig_scroll_reset = false;
-static int g_ig_restart_ask = 0;
+static std::atomic<int> g_ig_tab{OPT_TAB_GAME};
+static std::atomic<int> g_ig_tab_req{-2};
+static std::atomic<int> g_ig_focus_tab{-99};
+static std::atomic<int> g_ig_focus_frames{0};
+static std::atomic<bool> g_ig_scroll_reset{false};
+static std::atomic<int> g_ig_restart_ask{0};
 
 static void sync_atomics_locked(void) {
     g_open_atomic.store(g_st.open);
@@ -83,9 +89,9 @@ bool ingame_options_should_render(void) {
 static void on_opened_locked(void) {
     input_reset();
     bind_capture_cancel();
-    g_ig_focus_tab = -100;
-    g_ig_focus_frames = 0;
-    g_ig_restart_ask = 0;
+    g_ig_focus_tab.store(-100);
+    g_ig_focus_frames.store(0);
+    g_ig_restart_ask.store(0);
 }
 
 static void on_closed_locked(void) {
@@ -94,7 +100,7 @@ static void on_closed_locked(void) {
     settings_save();
     osk_cancel();
     game_mod_rows_hide();
-    g_ig_restart_ask = 0;
+    g_ig_restart_ask.store(0);
 }
 
 void ingame_options_open(void) {
@@ -128,20 +134,24 @@ void ingame_options_close(void) {
 void ingame_options_reset(void) {
     pthread_mutex_lock(&g_ig_lock);
     memset(&g_st, 0, sizeof g_st);
-    g_ig_tab = OPT_TAB_GAME;
-    g_ig_tab_req = -2;
-    g_ig_restart_ask = 0;
+    g_ig_tab.store(OPT_TAB_GAME);
+    g_ig_tab_req.store(-2);
+    g_ig_focus_tab.store(-99);
+    g_ig_focus_frames.store(0);
+    g_ig_scroll_reset.store(false);
+    g_ig_restart_ask.store(0);
+    g_ptr_valid.store(false);
     sync_atomics_locked();
     pthread_mutex_unlock(&g_ig_lock);
 }
 
-static void ig_request_tab(int tab_id) { g_ig_tab_req = tab_id; }
+static void ig_request_tab(int tab_id) { g_ig_tab_req.store(tab_id); }
 
 bool ingame_options_handle_event(const SDL_Event *e, bool f1_open) {
     if (!e) return false;
     uint64_t now = SDL_GetTicks();
 
-    // Update cancel release tracking even during normal gameplay so debounce ends immediately upon button lift
+    // Update cancel press/release tracking even while open so debounce activates on held B / Esc close
     bool is_cancel_key = (e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_KEY_UP) &&
                          (e->key.scancode == SDL_SCANCODE_ESCAPE || e->key.scancode == SDL_SCANCODE_AC_BACK);
     bool is_pad_btn = (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e->type == SDL_EVENT_GAMEPAD_BUTTON_UP);
@@ -149,19 +159,16 @@ bool ingame_options_handle_event(const SDL_Event *e, bool f1_open) {
     bool is_confirm_pad = is_pad_btn && e->gbutton.button == (sw ? SDL_GAMEPAD_BUTTON_SOUTH : SDL_GAMEPAD_BUTTON_EAST);
     bool is_cancel_pad = is_pad_btn && e->gbutton.button == (sw ? SDL_GAMEPAD_BUTTON_EAST : SDL_GAMEPAD_BUTTON_SOUTH);
 
-    if (e->type == SDL_EVENT_KEY_UP && is_cancel_key) {
+    bool cancel_up = (e->type == SDL_EVENT_KEY_UP && is_cancel_key) ||
+                     (e->type == SDL_EVENT_GAMEPAD_BUTTON_UP && is_cancel_pad);
+    bool cancel_down = (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat && is_cancel_key) ||
+                       (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && is_cancel_pad);
+    if (cancel_up || (cancel_down && g_open_atomic.load())) {
         pthread_mutex_lock(&g_ig_lock);
-        IngameLogicAction act = ingame_logic_event(&g_st, INGAME_EV_CANCEL_UP, now, f1_open, false);
+        bool consumed = ingame_logic_pre_cancel_event(&g_st, cancel_down, cancel_up, now, f1_open);
         sync_atomics_locked();
         pthread_mutex_unlock(&g_ig_lock);
-        return act == INGAME_ACT_CONSUME;
-    }
-    if (e->type == SDL_EVENT_GAMEPAD_BUTTON_UP && is_cancel_pad) {
-        pthread_mutex_lock(&g_ig_lock);
-        IngameLogicAction act = ingame_logic_event(&g_st, INGAME_EV_CANCEL_UP, now, f1_open, false);
-        sync_atomics_locked();
-        pthread_mutex_unlock(&g_ig_lock);
-        return act == INGAME_ACT_CONSUME;
+        if (consumed) return true;
     }
     if (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER) {
         float v = e->gaxis.value / 32767.0f;
@@ -226,10 +233,53 @@ bool ingame_options_handle_event(const SDL_Event *e, bool f1_open) {
         return false;
     }
 
+    if (e->type == SDL_EVENT_MOUSE_MOTION) {
+        if (g_shown_atomic.load()) {
+            float ds = g_density.load();
+            g_ptr_x.store(e->motion.x * ds);
+            g_ptr_y.store(e->motion.y * ds);
+            g_ptr_valid.store(true);
+        }
+        return false;
+    }
+    if (e->type == SDL_EVENT_FINGER_MOTION) {
+        if (g_shown_atomic.load()) {
+            float dw = g_last_disp_w.load(), dh = g_last_disp_h.load();
+            if (dw > 0.0f && dh > 0.0f) {
+                g_ptr_x.store(e->tfinger.x * dw);
+                g_ptr_y.store(e->tfinger.y * dh);
+                g_ptr_valid.store(true);
+            }
+        }
+        return false;
+    }
+    if (e->type == SDL_EVENT_FINGER_DOWN) {
+        float dw = g_last_disp_w.load(), dh = g_last_disp_h.load();
+        if (dw > 0.0f && dh > 0.0f) {
+            g_ptr_x.store(e->tfinger.x * dw);
+            g_ptr_y.store(e->tfinger.y * dh);
+            g_ptr_valid.store(true);
+            pthread_mutex_lock(&g_ig_lock);
+            IngameLogicAction act =
+                ingame_logic_touch_down(&g_st, &g_last_btn_rect, e->tfinger.x, e->tfinger.y, dw, dh, now, f1_open);
+            if (act == INGAME_ACT_OPENED) on_opened_locked();
+            sync_atomics_locked();
+            pthread_mutex_unlock(&g_ig_lock);
+            if (act == INGAME_ACT_OPENED) {
+                game_ui_sfx(UI_SFX_OPEN);
+                return true;
+            }
+            return act != INGAME_ACT_PASS;
+        }
+        return false;
+    }
     if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN && e->button.button == SDL_BUTTON_LEFT) {
         float ds = g_density.load();
         float px = e->button.x * ds;
         float py = e->button.y * ds;
+        g_ptr_x.store(px);
+        g_ptr_y.store(py);
+        g_ptr_valid.store(true);
         pthread_mutex_lock(&g_ig_lock);
         IngameLogicAction act = ingame_logic_ptr_click(&g_st, &g_last_btn_rect, px, py, now, f1_open);
         if (act == INGAME_ACT_OPENED) on_opened_locked();
@@ -290,16 +340,8 @@ static int resolved_pad_family(int pad_family) {
 static const char *glyph_l(int fam) { return fam == 1 ? "LB" : fam == 2 ? "L1" : "L"; }
 static const char *glyph_r(int fam) { return fam == 1 ? "RB" : fam == 2 ? "R1" : "R"; }
 static const char *glyph_zl(int fam) { return fam == 1 ? "LT" : fam == 2 ? "L2" : "ZL"; }
-static const char *glyph_a(int fam, bool ab_swap) {
-    if (fam == 1) return ab_swap ? "B" : "A";
-    if (fam == 2) return ab_swap ? "O" : "X";
-    return ab_swap ? "B" : "A";
-}
-static const char *glyph_b(int fam, bool ab_swap) {
-    if (fam == 1) return ab_swap ? "A" : "B";
-    if (fam == 2) return ab_swap ? "X" : "O";
-    return ab_swap ? "A" : "B";
-}
+static const char *glyph_a(int fam, bool ab_swap) { return ingame_glyph_confirm(fam, ab_swap); }
+static const char *glyph_b(int fam, bool ab_swap) { return ingame_glyph_back(fam, ab_swap); }
 
 static float draw_badge_pill(ImDrawList *dl, ImFont *font, float size, ImVec2 pos, const char *txt, ImU32 bg,
                              ImU32 fg, float pad_x, float pad_y, float rounding) {
@@ -318,9 +360,12 @@ static void draw_native_entry_button(float disp_w, float disp_h, ImFont *font, f
     pthread_mutex_lock(&g_ig_lock);
     g_last_btn_rect = r;
     pthread_mutex_unlock(&g_ig_lock);
+    g_last_disp_w.store(disp_w);
+    g_last_disp_h.store(disp_h);
 
-    ImVec2 m = ImGui::GetIO().MousePos;
-    bool hov = m.x >= r.x && m.x <= r.x + r.w && m.y >= r.y && m.y <= r.y + r.h;
+    float mx = g_ptr_valid.load() ? g_ptr_x.load() : ImGui::GetIO().MousePos.x;
+    float my = g_ptr_valid.load() ? g_ptr_y.load() : ImGui::GetIO().MousePos.y;
+    bool hov = mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h;
     bool lit = focused || hov;
 
     int a = (int)(alpha * 255.0f);
@@ -508,22 +553,27 @@ bool ingame_options_draw(float disp_w, float disp_h, float scale, int safe_x, in
     all_tabs[ntabs++] = {"Advanced", "More", OPT_TAB_ADVANCED};
 
     int cur_idx = 0;
+    int active_tab = g_ig_tab.load();
     for (int i = 0; i < ntabs; i++)
-        if (all_tabs[i].id == g_ig_tab) cur_idx = i;
-    if (all_tabs[cur_idx].id != g_ig_tab) g_ig_tab = all_tabs[0].id;
+        if (all_tabs[i].id == active_tab) cur_idx = i;
+    if (all_tabs[cur_idx].id != active_tab) {
+        active_tab = all_tabs[0].id;
+        g_ig_tab.store(active_tab);
+    }
 
     bool any_popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId), typing = ui_text_busy();
     bool pad_order = input_pad_order_active();
 
-    if (g_ig_tab_req != -2) {
+    int req_tab = g_ig_tab_req.exchange(-2);
+    if (req_tab != -2) {
         for (int i = 0; i < ntabs; i++)
-            if (all_tabs[i].id == g_ig_tab_req) {
-                g_ig_tab = g_ig_tab_req;
+            if (all_tabs[i].id == req_tab) {
+                active_tab = req_tab;
+                g_ig_tab.store(active_tab);
                 cur_idx = i;
-                g_ig_scroll_reset = true;
+                g_ig_scroll_reset.store(true);
                 break;
             }
-        g_ig_tab_req = -2;
     }
 
     if (!any_popup && !typing && !pad_order) {
@@ -531,10 +581,11 @@ bool ingame_options_draw(float disp_w, float disp_h, float scale, int safe_x, in
                  : ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_Q, false) ? -1 : 0;
         if (step) {
             cur_idx = (cur_idx + step + ntabs) % ntabs;
-            g_ig_tab = all_tabs[cur_idx].id;
-            g_ig_focus_tab = g_ig_tab;
-            g_ig_focus_frames = 0;
-            g_ig_scroll_reset = true;
+            active_tab = all_tabs[cur_idx].id;
+            g_ig_tab.store(active_tab);
+            g_ig_focus_tab.store(active_tab);
+            g_ig_focus_frames.store(0);
+            g_ig_scroll_reset.store(true);
             game_ui_sfx(UI_SFX_TAB);
         }
     }
@@ -584,23 +635,26 @@ bool ingame_options_draw(float disp_w, float disp_h, float scale, int safe_x, in
         bool clicked = ImGui::InvisibleButton(tid, ImVec2(pw, pill_h), ImGuiButtonFlags_EnableNav);
         ImGui::PopStyleColor();
         bool foc_item = ImGui::IsItemFocused();
-        if (g_ig_focus_tab == all_tabs[i].id || (g_ig_focus_tab == -100 && i == cur_idx)) {
+        int ftab = g_ig_focus_tab.load();
+        if (ftab == all_tabs[i].id || (ftab == -100 && i == cur_idx)) {
             ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
-            if (++g_ig_focus_frames >= 3) {
-                g_ig_focus_tab = -99;
-                g_ig_focus_frames = 0;
+            int ff = g_ig_focus_frames.fetch_add(1) + 1;
+            if (ff >= 3) {
+                g_ig_focus_tab.store(-99);
+                g_ig_focus_frames.store(0);
             }
         }
         if (foc_item) focused_tab = all_tabs[i].id;
         else if (focused_tab == all_tabs[i].id) focused_tab = -99;
 
-        bool active = all_tabs[i].id == g_ig_tab;
+        bool active = all_tabs[i].id == active_tab;
         bool hov = ImGui::IsItemHovered();
         bool lit = (foc_item && ImGui::GetCurrentContext()->NavCursorVisible) || hov;
         if (clicked && !active) {
-            g_ig_tab = all_tabs[i].id;
-            g_ig_scroll_reset = true;
-            if (g_ig_tab != OPT_TAB_CONTROLS && input_pad_order_active()) input_pad_order_request(PAD_ORDER_CANCEL);
+            active_tab = all_tabs[i].id;
+            g_ig_tab.store(active_tab);
+            g_ig_scroll_reset.store(true);
+            if (active_tab != OPT_TAB_CONTROLS && input_pad_order_active()) input_pad_order_request(PAD_ORDER_CANCEL);
             game_ui_sfx(UI_SFX_TAB);
         }
         ImU32 pbg = active ? IM_COL32(230, 0, 18, 255) : lit ? IM_COL32(255, 255, 255, 255) : IM_COL32(255, 245, 205, 255);
@@ -616,7 +670,7 @@ bool ingame_options_draw(float disp_w, float disp_h, float scale, int safe_x, in
     // ---- 3. Footer Bar & Inline Restart Banner sizes
     const char *restart_reason = NULL;
     bool restart_pending = menu_any_restart_pending(&restart_reason);
-    if (!restart_pending) g_ig_restart_ask = 0;
+    if (!restart_pending) g_ig_restart_ask.store(0);
     float footer_h = fmaxf(44.0f * scale, ImGui::GetFontSize() * 1.45f);
     float restart_h = restart_pending ? fmaxf(52.0f * scale, ImGui::GetFontSize() * 1.7f) : 0.0f;
 
@@ -628,12 +682,14 @@ bool ingame_options_draw(float disp_w, float disp_h, float scale, int safe_x, in
     ImGui::SetCursorScreenPos(ImVec2(wp.x + side_pad, content_y));
     ImGui::BeginChild("##ig_page", ImVec2(w - 2 * side_pad, content_h), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NavFlattened);
-    if (g_ig_scroll_reset) {
-        ImGui::SetScrollY(0);
-        g_ig_scroll_reset = false;
+
+    bool wrap_rows = (active_tab != OPT_TAB_CONTROLS);
+    bool do_scroll_reset = g_ig_scroll_reset.exchange(false);
+    if (do_scroll_reset) {
+        if (wrap_rows) opt_reset_next_scroll();
+        else ImGui::SetScrollY(0);
     }
 
-    bool wrap_rows = (g_ig_tab != OPT_TAB_CONTROLS);
     opt_set_ingame_style(true);
     opt_focus_first(down_from_tab && wrap_rows);
     if (down_from_tab && !wrap_rows) {
@@ -643,24 +699,27 @@ bool ingame_options_draw(float disp_w, float disp_h, float scale, int safe_x, in
     }
 
     char child_id[32];
-    snprintf(child_id, sizeof child_id, "##ig_rows_%d", g_ig_tab);
+    snprintf(child_id, sizeof child_id, "##ig_rows_%d", active_tab);
     if (wrap_rows) opt_begin(child_id, scale);
     else opt_set_scale(scale);
-    options_render_tab((OptTabId)g_ig_tab, &tab_ctx, menu_overlay_presenter(), NULL);
+    options_render_tab((OptTabId)active_tab, &tab_ctx, menu_overlay_presenter(), NULL);
     if (wrap_rows) opt_end();
 
     opt_set_ingame_style(false);
     opt_focus_first(false);
     ImGui::EndChild();
 
+    bool sub_back = mods_page_used_back();
+
     // ---- 5. Sticky Inline Restart Banner (above footer when any "Restart"-tagged setting changed)
     bool banner_back = false;
     if (restart_pending) {
+        int ask_state = g_ig_restart_ask.load();
         float ry = wp.y + h - footer_h - restart_h;
         dl->AddRectFilled(ImVec2(wp.x, ry), ImVec2(wp.x + w, ry + restart_h), IM_COL32(255, 236, 172, 255));
         dl->AddLine(ImVec2(wp.x, ry), ImVec2(wp.x + w, ry), IM_COL32(232, 168, 0, 255), fmaxf(1.5f, 1.5f * scale));
         char msg[160];
-        if (g_ig_restart_ask)
+        if (ask_state)
             snprintf(msg, sizeof msg, "Restart now? Unsaved course progress will be lost.");
         else if (restart_reason && restart_reason[0])
             snprintf(msg, sizeof msg, "%s changed - restart the game to apply.", restart_reason);
@@ -673,20 +732,21 @@ bool ingame_options_draw(float disp_w, float disp_h, float scale, int safe_x, in
                     IM_COL32(100, 48, 0, 255), msg);
 
         float by = ry + restart_h * 0.16f, bh_r = restart_h * 0.68f;
-        if (g_ig_restart_ask == 0) {
+        if (ask_state == 0) {
             const char *bl = "Restart Game";
             float bw_r = font->CalcTextSizeA(nfs, FLT_MAX, 0, bl).x + 28 * scale;
             ImGui::SetCursorScreenPos(ImVec2(wp.x + w - side_pad - bw_r, by));
             ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(230, 0, 18, 255));
             ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, 255));
             if (ImGui::Button(bl, ImVec2(bw_r, bh_r))) {
-                g_ig_restart_ask = 1;
+                g_ig_restart_ask.store(1);
                 game_ui_sfx(UI_SFX_CONFIRM);
             }
             ImGui::PopStyleColor(2);
         } else {
-            if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
-                g_ig_restart_ask = 0;
+            if (!any_popup && !typing && !ui_text_busy() && !sub_back && !pad_order &&
+                (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))) {
+                g_ig_restart_ask.store(0);
                 banner_back = true;
                 game_ui_sfx(UI_SFX_BACK);
             }
@@ -704,7 +764,7 @@ bool ingame_options_draw(float disp_w, float disp_h, float scale, int safe_x, in
             ImGui::PopStyleColor(2);
             ImGui::SameLine(0, 10 * scale);
             if (ImGui::Button("Cancel", ImVec2(bw_no, bh_r))) {
-                g_ig_restart_ask = 0;
+                g_ig_restart_ask.store(0);
                 game_ui_sfx(UI_SFX_BACK);
             }
         }
@@ -740,11 +800,22 @@ bool ingame_options_draw(float disp_w, float disp_h, float scale, int safe_x, in
     }
 
     // ---- 7. Handle Back / Close cleanly
-    bool sub_back = mods_page_used_back();
     bool back_key = !any_popup && !typing && !ui_text_busy() &&
                     ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
                     (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false));
-    if (back_clicked || (back_key && !sub_back && !banner_back)) {
+    if (back_clicked) {
+        if (input_pad_order_active()) {
+            input_pad_order_request(PAD_ORDER_CANCEL);
+            game_ui_sfx(UI_SFX_BACK);
+        } else if (mods_page_back()) {
+            game_ui_sfx(UI_SFX_BACK);
+        } else if (g_ig_restart_ask.load()) {
+            g_ig_restart_ask.store(0);
+            game_ui_sfx(UI_SFX_BACK);
+        } else {
+            ingame_options_close();
+        }
+    } else if (back_key && !sub_back && !banner_back) {
         if (input_pad_order_active()) {
             input_pad_order_request(PAD_ORDER_CANCEL);
             game_ui_sfx(UI_SFX_BACK);
