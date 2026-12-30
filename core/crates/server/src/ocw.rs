@@ -380,10 +380,40 @@ pub fn record_of(course: &Value) -> Option<Value> {
     Entry::of(course).map(|(id, e)| e.record(id))
 }
 
+/// OCW's current public course-code layout (seen in `/api/latest/courses` December 2026).
+///
+/// It uses the same nine-character alphabet as SMM2 codes but a different bit layout:
+/// bits 0..5 hold the data ID's low six bits, bits 14..39 its remaining 26 bits, and the
+/// fixed marker bits distinguish it from a standard SMM2 code.
+fn ocw_live_course_id(code: &str) -> Option<u32> {
+    const ALPHABET: &[u8; 30] = b"0123456789BCDFGHJKLMNPQRSTVWXY";
+    let s: Vec<u8> = code
+        .trim()
+        .bytes()
+        .filter(|&b| b != b'-')
+        .map(|b| b.to_ascii_uppercase())
+        .collect();
+    if s.len() != 9 {
+        return None;
+    }
+    let mut n = 0u64;
+    for &c in s.iter().rev() {
+        let digit = ALPHABET.iter().position(|&a| a == c)? as u64;
+        n = n * 30 + digit;
+    }
+    if (n >> 40) != 3 || (n & 0xFC0) != 0xA00 || (n & 0x3000) != 0 {
+        return None;
+    }
+    let data_id = (((n >> 8) & 0xFFFF_FFC0) as u32) | (n & 0x3F) as u32;
+    (data_id >= UPLOAD_ID_START).then_some(data_id)
+}
+
 /// The data ID of an OCW upload's course code (None: a maker code, a dump ID, not a code).
 fn upload_id(code: &str) -> Option<u32> {
-    let (data_id, maker) = smm2_code_to_data_id(code).ok()?;
-    (!maker && data_id >= UPLOAD_ID_START).then_some(data_id)
+    if let Ok((data_id, maker)) = smm2_code_to_data_id(code) {
+        return (!maker && data_id >= UPLOAD_ID_START).then_some(data_id);
+    }
+    ocw_live_course_id(code)
 }
 
 /// A course of the catalogue (all of OCW's list is held in the end: kept small, made a record
@@ -946,6 +976,21 @@ mod tests {
             "plays": 40, "tries": tries, "deaths": 90, "clears": clears, "likes": 4, "boos": 1,
             "like_ratio": 0.8, "boo_ratio": 0.2, "clear_rate": 25.0, "endless": endless, "comment_count": 0
         })
+    }
+
+    #[test]
+    fn ocw_live_course_ids_decode() {
+        for (code, data_id) in [
+            ("8J6-N4W-HD5", 1_000_000_000),
+            ("X7T-VWW-HD5", 1_000_073_490),
+            ("N7T-FDW-HD5", 1_000_024_642),
+        ] {
+            assert_eq!(upload_id(code), Some(data_id), "{code}");
+        }
+        let standard = smm2_data_id_to_code(1_000_000_614, false);
+        assert_eq!(upload_id(&standard), Some(1_000_000_614));
+        assert_eq!(upload_id("2J5-3K2-Y9G"), None);
+        assert_eq!(upload_id("2J5-3K2-Y9H"), None);
     }
 
     #[test]
