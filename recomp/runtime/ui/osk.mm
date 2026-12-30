@@ -13,6 +13,7 @@
 
 #include "imgui.h"
 #include "imgui_internal.h"
+#include "ingame_options.h"
 #include "osk.h"
 
 static struct {
@@ -173,13 +174,26 @@ void osk_draw(ImFont *big, float scale) {
     float w = fminf(io.DisplaySize.x * 0.9f, 1100 * scale);
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(w, 0), ImGuiCond_Always);
+    bool ig = ingame_options_is_open();
+    if (ig) {
+        ImGui::PushStyleColor(ImGuiCol_PopupBg, IM_COL32(255, 252, 232, 255));
+        ImGui::PushStyleColor(ImGuiCol_Border, IM_COL32(250, 205, 0, 255));
+        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(74, 44, 10, 255));
+        ImGui::PushStyleColor(ImGuiCol_TextDisabled, IM_COL32(138, 108, 62, 255));
+        ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(246, 232, 182, 255));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(250, 205, 0, 255));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, IM_COL32(230, 0, 18, 255));
+        ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32(230, 0, 18, 255));
+    }
     if (!ImGui::BeginPopupModal("##osk", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                                                    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize)) {
+        if (ig) ImGui::PopStyleColor(8);
         finish(-1);
         return;
     }
     ImGui::PushFont(big);
-    ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1), "%s", s.title);
+    ImGui::TextColored(ig ? ImVec4(74 / 255.0f, 44 / 255.0f, 10 / 255.0f, 1.0f) : ImVec4(0.93f, 0.76f, 0.33f, 1),
+                       "%s", s.title);
     ImGui::PopFont();
     int max = (int)(s.size < sizeof s.text ? s.size : sizeof s.text) - 1;
     int r = cancel ? -1 : osk_keys(s.text, sizeof s.text, max, s.appearing, scale, big);
@@ -189,4 +203,5 @@ void osk_draw(ImFont *big, float scale) {
         finish(r);
     }
     ImGui::EndPopup();
+    if (ig) ImGui::PopStyleColor(8);
 }

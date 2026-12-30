@@ -35,9 +35,18 @@ void options_mark_restart_needed(const char *reason) {
 }
 
 bool options_restart_needed(const char **reason_out) {
+    _Thread_local static char tls_reason[64];
     pthread_mutex_lock(&g_restart_lock);
     bool r = g_restart_needed;
-    if (reason_out) *reason_out = g_restart_reason[0] ? g_restart_reason : NULL;
+    if (reason_out) {
+        if (g_restart_reason[0]) {
+            snprintf(tls_reason, sizeof tls_reason, "%s", g_restart_reason);
+            *reason_out = tls_reason;
+        } else {
+            tls_reason[0] = 0;
+            *reason_out = NULL;
+        }
+    }
     pthread_mutex_unlock(&g_restart_lock);
     return r;
 }
@@ -189,7 +198,6 @@ static void fmt_controls_footer(const OptContext *ctx, OptResolvedMeta *out) {
 #endif
 }
 
-static void fmt_game_mods_vis(const OptContext *ctx, OptResolvedMeta *out) { (void)ctx; (void)out; }
 static bool pred_has_mods(const OptContext *ctx) { return ctx && ctx->has_mods && ctx->has_mods(); }
 static bool pred_has_online(const OptContext *ctx) {
     return ctx && ((ctx->online_rows_available && ctx->online_rows_available()) ||
@@ -237,17 +245,17 @@ static const OptDesc kStaticItems[] = {
     {.id = "game.jump_mods", .tab = OPT_TAB_GAME, .kind = OPT_BUTTON, .order = 50, .label = "Mods",
      .hint = "100 Mario, quick retry, SMM1 features and co-op: the Mods tab.",
      .desc = "100 Mario Challenge, quick retry, SMM1's features, co-op and the mods you add are on the Mods tab.",
-     .visible = pred_has_mods, .bind.jump = {.target_tab = OPT_TAB_MODS}},
+     .visible = pred_has_mods, .bind.jump = {.target_tab = OPT_TAB_MODS, .has_target = true}},
     {.id = "game.jump_online", .tab = OPT_TAB_GAME, .kind = OPT_BUTTON, .order = 60, .label = "Online",
      .hint = "The online service, its domain and token, the offline course pack.",
      .desc = "The online service (OpenCourse World or your own server), its domain and token, and the "
              "offline course pack are on the Online tab.",
-     .visible = pred_has_online, .bind.jump = {.target_tab = OPT_TAB_ONLINE}},
+     .visible = pred_has_online, .bind.jump = {.target_tab = OPT_TAB_ONLINE, .has_target = true}},
     {.id = "game.jump_advanced", .tab = OPT_TAB_GAME, .kind = OPT_BUTTON, .order = 70, .label = "Advanced",
      .hint = "Graphics, shaders, preload, word filter, version.",
      .desc = "Graphics, shader preparation, the FPS counter, reverb, course preloading, the word "
              "filter, broken courses and the version are on the Advanced tab.",
-     .format_meta = fmt_game_mods_vis, .bind.jump = {.target_tab = OPT_TAB_ADVANCED}},
+     .bind.jump = {.target_tab = OPT_TAB_ADVANCED, .has_target = true}},
 
     // ======================== SCREEN & SOUND (0) ========================
     {.id = "screen.sec_picture", .tab = OPT_TAB_SCREEN, .kind = OPT_SECTION, .order = 10, .label = "Picture"},
@@ -501,16 +509,40 @@ static const OptDesc kStaticItems[] = {
 
 // ---- dynamic registration table (future runtime / game options)
 #define MAX_DYN_ITEMS 64
+static pthread_mutex_t g_dyn_lock = PTHREAD_MUTEX_INITIALIZER;
 static OptDesc g_dyn[MAX_DYN_ITEMS];
 static int g_ndyn;
 
 bool options_register_item(const OptDesc *desc) {
-    if (!desc || !desc->id || !desc->id[0] || !desc->label || g_ndyn >= MAX_DYN_ITEMS) return false;
+    if (!desc || !desc->id || !desc->id[0] || !desc->label) return false;
+    pthread_mutex_lock(&g_dyn_lock);
+    if (g_ndyn >= MAX_DYN_ITEMS) {
+        pthread_mutex_unlock(&g_dyn_lock);
+        return false;
+    }
+    const int nstat = (int)(sizeof kStaticItems / sizeof kStaticItems[0]);
+    for (int i = 0; i < nstat; i++) {
+        if (kStaticItems[i].id && strcmp(kStaticItems[i].id, desc->id) == 0) {
+            pthread_mutex_unlock(&g_dyn_lock);
+            return false;
+        }
+    }
+    for (int i = 0; i < g_ndyn; i++) {
+        if (g_dyn[i].id && strcmp(g_dyn[i].id, desc->id) == 0) {
+            pthread_mutex_unlock(&g_dyn_lock);
+            return false;
+        }
+    }
     g_dyn[g_ndyn++] = *desc;
+    pthread_mutex_unlock(&g_dyn_lock);
     return true;
 }
 
-void options_clear_dynamic_items(void) { g_ndyn = 0; }
+void options_clear_dynamic_items(void) {
+    pthread_mutex_lock(&g_dyn_lock);
+    g_ndyn = 0;
+    pthread_mutex_unlock(&g_dyn_lock);
+}
 
 bool options_tab_visible(OptTabId tab, const OptContext *ctx) {
     if (tab == OPT_TAB_MODS) return pred_has_mods(ctx);
@@ -529,7 +561,7 @@ static int cmp_entry(const void *a, const void *b) {
     return ea->seq < eb->seq ? -1 : (ea->seq > eb->seq ? 1 : 0);
 }
 
-static int collect_tab(OptTabId tab, const OptContext *ctx, SortEntry *out, int cap) {
+static int collect_tab(OptTabId tab, const OptContext *ctx, SortEntry *out, int cap, OptDesc *dyn_snap, int *ndyn_out) {
     int n = 0, seq = 0;
     const int nstat = (int)(sizeof kStaticItems / sizeof kStaticItems[0]);
     for (int i = 0; i < nstat && n < cap; i++) {
@@ -537,10 +569,15 @@ static int collect_tab(OptTabId tab, const OptContext *ctx, SortEntry *out, int 
         if (kStaticItems[i].visible && !kStaticItems[i].visible(ctx)) continue;
         out[n++] = (SortEntry){&kStaticItems[i], seq++};
     }
-    for (int i = 0; i < g_ndyn && n < cap; i++) {
-        if (g_dyn[i].tab != tab) continue;
-        if (g_dyn[i].visible && !g_dyn[i].visible(ctx)) continue;
-        out[n++] = (SortEntry){&g_dyn[i], seq++};
+    pthread_mutex_lock(&g_dyn_lock);
+    int ndyn = g_ndyn < MAX_DYN_ITEMS ? g_ndyn : MAX_DYN_ITEMS;
+    if (ndyn > 0) memcpy(dyn_snap, g_dyn, (size_t)ndyn * sizeof(OptDesc));
+    pthread_mutex_unlock(&g_dyn_lock);
+    *ndyn_out = ndyn;
+    for (int i = 0; i < ndyn && n < cap; i++) {
+        if (dyn_snap[i].tab != tab) continue;
+        if (dyn_snap[i].visible && !dyn_snap[i].visible(ctx)) continue;
+        out[n++] = (SortEntry){&dyn_snap[i], seq++};
     }
     qsort(out, (size_t)n, sizeof out[0], cmp_entry);
     return n;
@@ -588,7 +625,10 @@ void options_enumerate_tab(OptTabId tab, const OptContext *ctx,
                            void (*cb)(const OptDesc *desc, const OptResolvedMeta *meta, void *user), void *user) {
     if (!cb) return;
     SortEntry list[256];
-    int n = collect_tab(tab, ctx, list, 256);
+    OptDesc dyn_snap[MAX_DYN_ITEMS];
+    int ndyn = 0;
+    int n = collect_tab(tab, ctx, list, 256, dyn_snap, &ndyn);
+    (void)ndyn;
     for (int i = 0; i < n; i++) {
         OptResolvedMeta m;
         resolve_meta(list[i].d, ctx, &m);
@@ -606,7 +646,10 @@ static void apply_common_decorators(const OptDesc *d, const OptResolvedMeta *m, 
 void options_render_tab(OptTabId tab, const OptContext *ctx, const OptPresenter *p, void *user) {
     if (!p) return;
     SortEntry list[256];
-    int n = collect_tab(tab, ctx, list, 256);
+    OptDesc dyn_snap[MAX_DYN_ITEMS];
+    int ndyn = 0;
+    int n = collect_tab(tab, ctx, list, 256, dyn_snap, &ndyn);
+    (void)ndyn;
     for (int i = 0; i < n; i++) {
         const OptDesc *d = list[i].d;
         OptResolvedMeta m;
@@ -665,7 +708,7 @@ void options_render_tab(OptTabId tab, const OptContext *ctx, const OptPresenter 
             if (!p->button) break;
             apply_common_decorators(d, &m, p, user);
             if (p->button(m.label, m.desc, user)) {
-                if (d->tab == OPT_TAB_GAME && d->bind.jump.target_tab != 0 && ctx && ctx->request_tab)
+                if (d->bind.jump.has_target && ctx && ctx->request_tab)
                     ctx->request_tab(d->bind.jump.target_tab);
                 if (d->on_activate) d->on_activate(ctx);
             }

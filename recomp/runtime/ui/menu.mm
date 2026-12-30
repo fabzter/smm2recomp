@@ -759,7 +759,7 @@ static void hint(const char *t) {
 
 extern "C" bool net_backend_restart_needed(void);
 extern "C" bool usermods_changed_since_start(void);
-extern "C" void ingame_options_close(void);
+#include "ingame_options.h"
 
 extern "C" void options_close_active(void) {
     set_open(false);

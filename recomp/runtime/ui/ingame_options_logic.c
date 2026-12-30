@@ -110,8 +110,14 @@ IngameLogicAction ingame_logic_event(IngameInputState *st, IngameLogicEventKind 
         return INGAME_ACT_CONSUME;
     }
 
-    if (ingame_logic_capturing(st, now_ms)) return INGAME_ACT_CONSUME;
-    if (!ingame_logic_btn_shown(st, f1_open)) return INGAME_ACT_PASS;
+    if (ingame_logic_capturing(st, now_ms)) {
+        if (kind == INGAME_EV_ZL_DOWN) st->zl_down = true;
+        return INGAME_ACT_CONSUME;
+    }
+    if (!ingame_logic_btn_shown(st, f1_open)) {
+        if (kind == INGAME_EV_ZL_DOWN) st->zl_down = true;
+        return INGAME_ACT_PASS;
+    }
 
     if (kind == INGAME_EV_ZL_DOWN) {
         if (!st->zl_down) {

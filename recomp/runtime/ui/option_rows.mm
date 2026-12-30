@@ -12,6 +12,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"  // (SetKeyOwner, NavCursorVisible)
 
+#include "ingame_options.h"
 #include "option_rows.h"
 #include "options_registry.h"
 #include <string.h>
@@ -25,18 +26,6 @@ static bool g_ingame_style = false;
 void opt_set_scale(float scale) { g_scale = scale; }
 void opt_set_ingame_style(bool on) { g_ingame_style = on; }
 bool opt_is_ingame_style(void) { return g_ingame_style; }
-
-enum {
-    OPT_SFX_NONE = 0,
-    OPT_SFX_OPEN = 1,
-    OPT_SFX_CLOSE = 2,
-    OPT_SFX_MOVE = 3,
-    OPT_SFX_CONFIRM = 4,
-    OPT_SFX_TOGGLE = 5,
-    OPT_SFX_TAB = 6,
-    OPT_SFX_BACK = 7,
-    OPT_SFX_DENY = 8,
-};
 
 // the menu theme's accent / caption colours (runtime/ui/menu.mm)
 extern "C" uint32_t menu_accent(int a);
@@ -228,7 +217,7 @@ static int row(const RowIn &in) {
     }
     bool hov = ImGui::IsItemHovered(), foc = ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible;
     if (foc && !foc_prev) {
-        if (g_ingame_style) game_ui_sfx(OPT_SFX_MOVE);
+        if (g_ingame_style) game_ui_sfx(UI_SFX_MOVE);
         if (more) ImGui::SetScrollHereY(0.35f);  // (its description, opening below it, stays in view)
     }
 
@@ -252,7 +241,7 @@ static int row(const RowIn &in) {
                      (in.kind == K_VALUE && !more);
         if (!from_pointer || whole || on_control) {
             if (!off) step = STEP_ACTIVATE;
-            else if (g_ingame_style) game_ui_sfx(OPT_SFX_DENY);
+            else if (g_ingame_style) game_ui_sfx(UI_SFX_DENY);
             if (from_pointer && on_control && segs && !off) {  // which segment
                 float x = c0.x;
                 step = 0;
@@ -266,7 +255,7 @@ static int row(const RowIn &in) {
             }
             if (in.kind == K_VALUE && from_pointer && more) g_help_id = g_help_id == id ? 0 : id;
         } else if (more) {
-            if (g_ingame_style) game_ui_sfx(OPT_SFX_MOVE);
+            if (g_ingame_style) game_ui_sfx(UI_SFX_MOVE);
             g_help_id = g_help_id == id ? 0 : id;  // the text: its description opens / closes
         }
     }
@@ -280,7 +269,7 @@ static int row(const RowIn &in) {
             if (left) step = -1;
             if (right) step = 1;
         } else if (g_ingame_style && (left || right)) {
-            game_ui_sfx(OPT_SFX_DENY);
+            game_ui_sfx(UI_SFX_DENY);
         }
         for (ImGuiKey k : {ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadLStickLeft,
                            ImGuiKey_GamepadLStickRight, ImGuiKey_LeftArrow, ImGuiKey_RightArrow})
@@ -398,11 +387,6 @@ static int row(const RowIn &in) {
             text(dl, hs, ImVec2(bx, y), IM_COL32(84, 52, 16, 255), in.desc, inner);
         }
         ImGui::PopID();
-        if (step && !off) {
-            if (in.kind == K_SWITCH) game_ui_sfx(OPT_SFX_TOGGLE);
-            else if (in.kind == K_BUTTON || in.kind == K_RADIO || in.kind == K_VALUE || in.kind == K_TEXT) game_ui_sfx(OPT_SFX_CONFIRM);
-            else if (in.kind == K_CHOICE) game_ui_sfx(OPT_SFX_CONFIRM);
-        }
         return step;
     }
     ImU32 fill = hov || foc ? IM_COL32(255, 255, 255, 22) : IM_COL32(0, 0, 0, 40);
@@ -542,6 +526,10 @@ static int row_with_tag(const RowIn &in, std::string *out_tag, std::string *out_
     return row(in);
 }
 
+static inline void emit_row_sfx(int sfx) {
+    if (g_ingame_style) game_ui_sfx(sfx);
+}
+
 // ---------------------------------------------------------------- the row kinds
 bool opt_toggle(const char *label, bool *v, bool def, const char *desc) {
     RowIn in = {label, "", *v != def, desc, K_SWITCH, *v};
@@ -549,6 +537,7 @@ bool opt_toggle(const char *label, bool *v, bool def, const char *desc) {
     int s = row_with_tag(in, &rtag, &rlbl);
     if (!s || ((s == -1 && !*v) || (s == 1 && *v))) return false;  // (left: off, right: on; A / tap flips)
     *v = !*v;
+    emit_row_sfx(UI_SFX_TOGGLE);
     if (rtag == "Restart") options_mark_restart_needed(rlbl.c_str());
     return true;
 }
@@ -569,6 +558,7 @@ bool opt_choice(const char *label, int *v, const char *const *names, int n, int 
     }
     if (nv == cur) return false;
     *v = nv;
+    emit_row_sfx(UI_SFX_CONFIRM);
     if (rtag == "Restart") options_mark_restart_needed(rlbl.c_str());
     return true;
 }
@@ -582,7 +572,10 @@ bool opt_slider(const char *label, float *v, float lo, float hi, float step, flo
     if (!s || s >= STEP_SEGMENT) return false;
     float eps = step * 0.01f, n = roundf(*v / step) * step + (s == 2 ? step : s * step);
     if (s == 2 && n > hi + eps) n = lo;  // (A / click past the top wraps to the bottom; left / right stop at the ends)
-    *v = n < lo ? lo : n > hi ? hi : n;
+    float nv = n < lo ? lo : n > hi ? hi : n;
+    if (fabsf(nv - *v) <= 1e-6f) return false;
+    *v = nv;
+    emit_row_sfx(UI_SFX_CONFIRM);
     if (rtag == "Restart") options_mark_restart_needed(rlbl.c_str());
     return true;
 }
@@ -602,28 +595,36 @@ bool opt_int(const char *label, int *v, int lo, int hi, int step, int def, const
     n = n < lo ? lo : n > hi ? hi : n;
     if (n == *v) return false;
     *v = n;
+    emit_row_sfx(UI_SFX_CONFIRM);
     if (rtag == "Restart") options_mark_restart_needed(rlbl.c_str());
     return true;
 }
 
 bool opt_button(const char *label, const char *desc) {
     RowIn in = {label, "", false, desc, K_BUTTON};
-    return row(in) == STEP_ACTIVATE;
+    bool act = row(in) == STEP_ACTIVATE;
+    if (act) emit_row_sfx(UI_SFX_CONFIRM);
+    return act;
 }
 
 bool opt_radio(const char *label, bool selected, const char *desc) {
     RowIn in = {label, "", false, desc, K_RADIO, selected};
-    return row(in) == STEP_ACTIVATE && !selected;
+    bool act = row(in) == STEP_ACTIVATE && !selected;
+    if (act) emit_row_sfx(UI_SFX_CONFIRM);
+    return act;
 }
 
 bool opt_action(const char *label, const char *value, const char *desc, bool upper) {
     (void)upper;
     RowIn in = {label, value ? value : "", false, desc, value && *value ? K_VALUE : K_BUTTON};
     if (in.kind == K_BUTTON && (!desc || !*desc)) in.kind = K_VALUE;  // (a line of status: no ›)
-    return row(in) == STEP_ACTIVATE;
+    bool act = row(in) == STEP_ACTIVATE;
+    if (act) emit_row_sfx(UI_SFX_CONFIRM);
+    return act;
 }
 
 static ImGuiID g_text_editing;  // the text row turned into a field (one at a time)
+static std::string g_text_tag, g_text_label;
 bool opt_text_editing(const char *label) { return g_text_editing && g_text_editing == ImGui::GetID(label); }
 
 bool opt_text(const char *label, char *buf, size_t cap, const char *hint, const char *desc) {
@@ -633,7 +634,13 @@ bool opt_text(const char *label, char *buf, size_t cap, const char *hint, const 
     if (editing != id) {
         RowIn in = {label, buf[0] ? buf : (hint ? hint : ""), false, desc, K_TEXT};
         in.dim_value = !buf[0];
-        if (row(in) == STEP_ACTIVATE) editing = id, focus = 2;
+        std::string rtag, rlbl;
+        if (row_with_tag(in, &rtag, &rlbl) == STEP_ACTIVATE) {
+            editing = id, focus = 2;
+            g_text_tag = rtag;
+            g_text_label = rlbl;
+            emit_row_sfx(UI_SFX_CONFIRM);
+        }
         return false;
     }
     g_next_hint.clear(), g_next_tag.clear(), g_next_disabled = false;
@@ -667,7 +674,15 @@ bool opt_text(const char *label, char *buf, size_t cap, const char *hint, const 
         ImGui::PopTextWrapPos();
         ImGui::PopStyleColor();
     }
-    if (done || ui_input_text_cancelled() || (focus == 0 && !active && !paste_hot && !osk_is_open())) editing = 0;
+    if (done) {
+        emit_row_sfx(UI_SFX_CONFIRM);
+        if (g_text_tag == "Restart") options_mark_restart_needed(g_text_label.c_str());
+    }
+    if (done || ui_input_text_cancelled() || (focus == 0 && !active && !paste_hot && !osk_is_open())) {
+        editing = 0;
+        g_text_tag.clear();
+        g_text_label.clear();
+    }
     ImGui::PopID();
     return done;
 }

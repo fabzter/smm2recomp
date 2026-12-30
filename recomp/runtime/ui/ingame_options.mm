@@ -2,6 +2,7 @@
 // Reads options exclusively from the unified Option Registry (options_registry.h) so every setting and mod row stays
 // synchronized with the F1 overlay. Pure C++17 (no Objective-C syntax) for Metal + Vulkan cross-platform builds.
 #include <SDL3/SDL.h>
+#include <float.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -118,18 +119,20 @@ void ingame_options_open(void) {
     pthread_mutex_unlock(&g_ig_lock);
 }
 
-void ingame_options_close(void) {
+static void ingame_options_close_internal(bool play_sfx) {
     pthread_mutex_lock(&g_ig_lock);
     if (g_st.open) {
         ingame_logic_close(&g_st, SDL_GetTicks(), g_st.cancel_held);
         on_closed_locked();
         sync_atomics_locked();
         pthread_mutex_unlock(&g_ig_lock);
-        game_ui_sfx(UI_SFX_CLOSE);
+        if (play_sfx) game_ui_sfx(UI_SFX_CLOSE);
         return;
     }
     pthread_mutex_unlock(&g_ig_lock);
 }
+
+void ingame_options_close(void) { ingame_options_close_internal(true); }
 
 void ingame_options_reset(void) {
     pthread_mutex_lock(&g_ig_lock);
@@ -609,10 +612,15 @@ bool ingame_options_draw(float disp_w, float disp_h, float scale, int safe_x, in
     float avail_tabs = w - 2 * side_pad - l_w - r_w - 20.0f * scale;
     float tab_fs = ImGui::GetFontSize() * 0.88f;
     float tab_pad = 16.0f * scale, tab_gap = 8.0f * scale;
-    float full_tot = 0.0f;
-    for (int i = 0; i < ntabs; i++)
+    float full_tot = 0.0f, shrt_text_tot = 0.0f;
+    for (int i = 0; i < ntabs; i++) {
         full_tot += font->CalcTextSizeA(tab_fs, FLT_MAX, 0, all_tabs[i].name).x + 2 * tab_pad + (i ? tab_gap : 0);
+        shrt_text_tot += font->CalcTextSizeA(tab_fs, FLT_MAX, 0, all_tabs[i].shrt).x;
+    }
     bool shrt = full_tot > avail_tabs;
+    float short_pad = 9.0f * scale;
+    if (shrt && (shrt_text_tot + 2 * short_pad * ntabs + (ntabs - 1) * tab_gap) > avail_tabs)
+        short_pad = fmaxf(4.0f * scale, (avail_tabs - shrt_text_tot - (ntabs - 1) * tab_gap) / (2.0f * ntabs));
 
     float pill_h = tab_bar_h * 0.72f;
     float tx = wp.x + side_pad + l_w + 10.0f * scale;
@@ -627,7 +635,7 @@ bool ingame_options_draw(float disp_w, float disp_h, float scale, int safe_x, in
     for (int i = 0; i < ntabs; i++) {
         const char *tn = shrt ? all_tabs[i].shrt : all_tabs[i].name;
         ImVec2 nts = font->CalcTextSizeA(tab_fs, FLT_MAX, 0, tn);
-        float pw = nts.x + (shrt ? 18.0f * scale : 2 * tab_pad);
+        float pw = nts.x + 2 * (shrt ? short_pad : tab_pad);
         char tid[32];
         snprintf(tid, sizeof tid, "##igtab_%d", all_tabs[i].id);
         ImGui::SetCursorScreenPos(ImVec2(tx, ty));
@@ -759,7 +767,7 @@ bool ingame_options_draw(float disp_w, float disp_h, float scale, int safe_x, in
                 game_ui_sfx(UI_SFX_CONFIRM);
                 settings_save();
                 rt_request_reboot(1 /* RT_REBOOT_GAME */);
-                ingame_options_close();
+                ingame_options_close_internal(false);
             }
             ImGui::PopStyleColor(2);
             ImGui::SameLine(0, 10 * scale);

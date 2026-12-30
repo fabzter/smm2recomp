@@ -66,6 +66,7 @@ static OptContext make_ctx(OptSurface surface) {
 typedef struct {
     const char *ids[256];
     const char *labels[256];
+    const char *hints[256];
     bool disabled[256];
     int count;
 } EnumList;
@@ -75,6 +76,7 @@ static void enum_cb(const OptDesc *desc, const OptResolvedMeta *meta, void *user
     if (list->count < 256) {
         list->ids[list->count] = desc->id;
         list->labels[list->count] = meta->label;
+        list->hints[list->count] = meta->hint;
         list->disabled[list->count] = meta->disabled;
         list->count++;
     }
@@ -150,12 +152,18 @@ typedef struct {
     int next_int;
     bool next_bool;
     bool mutated;
+    int custom_widgets[8];
+    int ncustom;
 } MockState;
 
 static void mock_noop_str(const char *s, void *u) { (void)s; (void)u; }
 static void mock_noop_i(int v, void *u) { (void)v; (void)u; }
 static void mock_noop(void *u) { (void)u; }
-static void mock_noop_widget(OptWidgetId w, const OptContext *c, void *u) { (void)w; (void)c; (void)u; }
+static void mock_noop_widget(OptWidgetId w, const OptContext *c, void *u) {
+    (void)c;
+    MockState *m = (MockState *)u;
+    if (m && m->ncustom < 8) m->custom_widgets[m->ncustom++] = (int)w;
+}
 
 static bool mock_toggle(const char *label, bool *v, bool def, const char *desc, void *user) {
     (void)def; (void)desc;
@@ -194,7 +202,15 @@ static bool mock_int(const char *label, int *v, int lo, int hi, int step, int de
     (void)v; (void)lo; (void)hi; (void)step; (void)def; (void)fmt; (void)desc; (void)lo_name; (void)label; (void)user;
     return false;
 }
-static bool mock_btn(const char *l, const char *d, void *u) { (void)l; (void)d; (void)u; return false; }
+static bool mock_btn(const char *l, const char *d, void *u) {
+    (void)d;
+    MockState *m = (MockState *)u;
+    if (m && m->target_label && !strcmp(l, m->target_label)) {
+        m->mutated = true;
+        return true;
+    }
+    return false;
+}
 static bool mock_act(const char *l, const char *v, const char *d, bool up, void *u) {
     (void)l; (void)v; (void)d; (void)up; (void)u; return false;
 }
@@ -272,6 +288,77 @@ static void test_extensibility_registration(void) {
     CHECK(find_idx(&l1, "test.custom_opt") < 0, "cleared dynamic items");
 }
 
+static bool stub_pad_order_on(void) { return true; }
+
+static void test_settings_save_and_fullscreen_cb(void) {
+    g_settings.skip_intro = true;
+    OptContext ctx = make_ctx(OPT_SURFACE_INGAME);
+    MockState sk = {.target_label = "Skip logos at start", .next_bool = false};
+    options_render_tab(OPT_TAB_GAME, &ctx, &kMockPresenter, &sk);
+    CHECK(sk.mutated && !g_settings.skip_intro, "skip_intro mutated false");
+    g_settings.skip_intro = true;
+    settings_load();
+    CHECK(!g_settings.skip_intro, "save_on_change persisted skip_intro=0 to temp ini");
+
+    g_fs_calls = 0;
+    g_settings.fullscreen = false;
+    MockState fs = {.target_label = "Full screen", .next_bool = true};
+    options_render_tab(OPT_TAB_SCREEN, &ctx, &kMockPresenter, &fs);
+    CHECK(fs.mutated && g_settings.fullscreen && g_fs_calls == 1, "screen.fullscreen invoked request_fullscreen_apply");
+}
+
+static void test_upscaler_hint_and_pad_order(void) {
+    OptContext ctx = make_ctx(OPT_SURFACE_OVERLAY);
+    EnumList adv = {0};
+    g_settings.res_mode = RES_MATCH;
+    options_enumerate_tab(OPT_TAB_ADVANCED, &ctx, enum_cb, &adv);
+    int ui = find_idx(&adv, "advanced.upscaler");
+    CHECK(ui >= 0 && adv.disabled[ui] && adv.hints[ui] && strstr(adv.hints[ui], "Not used at Match display.") != NULL,
+          "advanced.upscaler shows disabled hint at RES_MATCH (got %s)", ui >= 0 && adv.hints[ui] ? adv.hints[ui] : "NULL");
+
+    ctx.pad_order_active = stub_pad_order_on;
+    EnumList ctl = {0};
+    options_enumerate_tab(OPT_TAB_CONTROLS, &ctx, enum_cb, &ctl);
+    CHECK(find_idx(&ctl, "controls.prompts") < 0, "pad_order_active hides normal Controls rows");
+    MockState ord = {0};
+    options_render_tab(OPT_TAB_CONTROLS, &ctx, &kMockPresenter, &ord);
+    CHECK(ord.ncustom == 1 && ord.custom_widgets[0] == OPT_WIDGET_CONTROLS_ORDER,
+          "pad_order_active renders OPT_WIDGET_CONTROLS_ORDER");
+}
+
+static void test_jump_to_screen_and_duplicate_id(void) {
+    options_clear_dynamic_items();
+    OptDesc static_dup = {.id = "game.language", .tab = OPT_TAB_GAME, .kind = OPT_BUTTON, .order = 1, .label = "Dup"};
+    CHECK(!options_register_item(&static_dup), "reject duplicate static id");
+
+    OptDesc jump_scr = {0};
+    jump_scr.id = "test.jump_screen";
+    jump_scr.tab = OPT_TAB_GAME;
+    jump_scr.kind = OPT_BUTTON;
+    jump_scr.order = 950;
+    jump_scr.label = "JumpScreen0";
+    jump_scr.desc = "Test jump to tab 0.";
+    jump_scr.bind.jump.target_tab = OPT_TAB_SCREEN;
+    jump_scr.bind.jump.has_target = true;
+    CHECK(options_register_item(&jump_scr), "register jump to OPT_TAB_SCREEN (0)");
+    CHECK(!options_register_item(&jump_scr), "reject duplicate dynamic id");
+
+    g_last_tab_req = -99;
+    OptContext ctx = make_ctx(OPT_SURFACE_INGAME);
+    MockState js = {.target_label = "JumpScreen0"};
+    options_render_tab(OPT_TAB_GAME, &ctx, &kMockPresenter, &js);
+    CHECK(js.mutated && g_last_tab_req == OPT_TAB_SCREEN, "jump button dispatched tab 0 (got %d)", g_last_tab_req);
+    options_clear_dynamic_items();
+
+    // Thread-local copy check for options_restart_needed
+    options_clear_restart_needed();
+    options_mark_restart_needed("Language");
+    const char *reason = NULL;
+    CHECK(options_restart_needed(&reason) && reason && !strcmp(reason, "Language"), "got TLS restart reason");
+    options_clear_restart_needed();
+    CHECK(reason && !strcmp(reason, "Language"), "TLS reason pointer survives clear without use-after-clear");
+}
+
 int main(void) {
     char path[] = "/tmp/test_opt_reg_XXXXXX";
     int fd = mkstemp(path);
@@ -283,6 +370,9 @@ int main(void) {
     test_value_mapping_and_callbacks();
     test_restart_tag_and_reset();
     test_extensibility_registration();
+    test_settings_save_and_fullscreen_cb();
+    test_upscaler_hint_and_pad_order();
+    test_jump_to_screen_and_duplicate_id();
 
     unlink(path);
     if (failures) {

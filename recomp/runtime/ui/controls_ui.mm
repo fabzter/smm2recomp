@@ -13,9 +13,9 @@
 extern "C" {
 #include "../input_bind.h"
 #include "../settings.h"
+#include "ingame_options.h"
 #include "menu.h"
 #include "options_registry.h"
-bool ingame_options_is_open(void);
 }
 
 static void cell(int dev, int player, int slot, int fam, int cap_dev, int cap_player, int cap_slot, int ms_left) {

@@ -157,6 +157,7 @@ typedef struct OptDesc {
         } w;
         struct {
             int target_tab;
+            bool has_target;
         } jump;
     } bind;
     bool save_on_change;

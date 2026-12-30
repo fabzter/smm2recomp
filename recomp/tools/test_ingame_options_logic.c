@@ -158,6 +158,23 @@ static void test_controller_prompt_glyphs(void) {
           "PlayStation swapped glyphs (SOUTH=X confirms, EAST=O backs)");
 }
 
+static void test_zl_held_before_visible_does_not_open(void) {
+    IngameInputState st = {0};
+    // Player holds ZL before opening Cmn_OptionWindow_00
+    IngameLogicAction a = ingame_logic_event(&st, INGAME_EV_ZL_DOWN, 100, false, false);
+    CHECK(a == INGAME_ACT_PASS && !st.open, "ZL while Settings hidden does not open");
+
+    // Settings appears while ZL is still held, and trigger sends a tiny axis jitter (ZL_DOWN again)
+    ingame_logic_step_btn(&st, true, true, false);
+    a = ingame_logic_event(&st, INGAME_EV_ZL_DOWN, 120, false, false);
+    CHECK(!st.open, "already-held ZL jitter upon Settings entry must not open In-Game Options");
+
+    // Release ZL then press ZL cleanly -> opens
+    ingame_logic_event(&st, INGAME_EV_ZL_UP, 150, false, false);
+    a = ingame_logic_event(&st, INGAME_EV_ZL_DOWN, 170, false, false);
+    CHECK(a == INGAME_ACT_OPENED && st.open, "fresh ZL press opens In-Game Options");
+}
+
 int main(void) {
     test_post_close_debounce_holds_until_release();
     test_f1_mutual_exclusion();
@@ -165,6 +182,7 @@ int main(void) {
     test_focused_button_isolation_and_nav();
     test_pre_cancel_while_open_and_touch();
     test_controller_prompt_glyphs();
+    test_zl_held_before_visible_does_not_open();
     if (failures) {
         printf("%d FAILURE(S)\n", failures);
         return 1;

@@ -33,6 +33,7 @@ static atomic_bool g_opt_visible = false;
 static atomic_uint_fast32_t g_opt_alpha_bits = 0;
 static atomic_bool g_opt_ok_focused = false;
 static atomic_uint_fast64_t g_opt_last_frame = 0;
+static uint32_t g_appear_frames = 0;
 
 static bool on_heap(uint64_t a) {
     return a >= HEAP_BASE && a < HEAP_BASE + HEAP_MAX - 0x2000ull && !(a & 7ull);
@@ -76,21 +77,25 @@ static void ensure_sfx_preload_async(void);
 static void opt_seq_cappear(Cpu *c) {
     ensure_sfx_preload_async();
     uint64_t self = c->x[0];
+    uint32_t pre_sub = on_heap(self) ? g32(self + 0x280ull) : 0;
     guest_call_orig(c, OPT_SEQ_CAPPEAR);
     uint32_t sub = on_heap(self) ? g32(self + 0x280ull) : 0;
-    float alpha = 0.25f * (float)(sub < 4 ? sub + 1 : 4);
+    if (pre_sub == 0) g_appear_frames = 0;
+    g_appear_frames++;
+    float alpha = (float)g_appear_frames / 10.0f;
     if (alpha > 1.0f) alpha = 1.0f;
-    publish_btn_state(false, alpha, false, renderer_present_count());
+    publish_btn_state(true, alpha, false, renderer_present_count());
     if (trace_enabled()) {
         static uint32_t last_sub = ~0u;
         if (sub != last_sub) {
             last_sub = sub;
-            LOG("[ingame-opt] cAppear sub=%u alpha=%.2f\n", sub, alpha);
+            LOG("[ingame-opt] cAppear sub=%u f=%u alpha=%.2f\n", sub, g_appear_frames, alpha);
         }
     }
 }
 
 static void opt_seq_cdisp(Cpu *c) {
+    g_appear_frames = 0;
     uint64_t self = c->x[0];
     guest_call_orig(c, OPT_SEQ_CDISP);
 
@@ -127,7 +132,8 @@ static void opt_seq_cdisp(Cpu *c) {
     memset(names, 0, sizeof(names));
 
     uint64_t focused_ctl = 0;
-    int ok_slot = -1;
+    int exact_ok_slot = -1;
+    int fallback_ok_slot = -1;
     bool ok_focused = false;
     bool own_focus = false;
     bool any_btn_ctl = false;
@@ -157,11 +163,11 @@ static void opt_seq_cdisp(Cpu *c) {
         uint64_t pane = on_heap(lay) ? g64(lay + 0x48ull) : 0;
         if (on_heap(pane)) {
             read_guest_ascii(pane + 0xb0ull, names[i], sizeof(names[i]));
-            if (ok_slot < 0 && (strcmp(names[i], "L_OKBtn_00") == 0 || strstr(names[i], "OK") != NULL)) {
-                ok_slot = i;
-            }
+            if (exact_ok_slot < 0 && strcmp(names[i], "L_OKBtn_00") == 0) exact_ok_slot = i;
+            else if (fallback_ok_slot < 0 && strstr(names[i], "OK") != NULL) fallback_ok_slot = i;
         }
     }
+    int ok_slot = exact_ok_slot >= 0 ? exact_ok_slot : fallback_ok_slot;
 
     if (on_heap(focused_ctl)) {
         for (int i = 0; i < OPT_PAGE_BTN_COUNT; i++) {
@@ -210,18 +216,21 @@ static void opt_seq_cdisp(Cpu *c) {
 }
 
 static void opt_seq_cupload(Cpu *c) {
+    g_appear_frames = 0;
     publish_btn_state(false, 0.0f, false, 0);
     guest_call_orig(c, OPT_SEQ_CUPLOAD);
     publish_btn_state(false, 0.0f, false, 0);
 }
 
 static void opt_seq_cdisappear(Cpu *c) {
+    g_appear_frames = 0;
     publish_btn_state(false, 0.0f, false, 0);
     guest_call_orig(c, OPT_SEQ_CDISAPPEAR);
     publish_btn_state(false, 0.0f, false, 0);
 }
 
 RT_ON_RESET(ingame_options_guest_reset) {
+    g_appear_frames = 0;
     publish_btn_state(false, 0.0f, false, 0);
 }
 
