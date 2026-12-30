@@ -359,7 +359,7 @@ static void draw_native_entry_button(float disp_w, float disp_h, ImFont *font, f
     float vis[4] = {0, 0, 1, 1};
     input_game_visible(vis);
     IngameBtnRect r = ingame_btn_project_rect(vis[0], vis[1], vis[2], vis[3], disp_w, disp_h,
-                                              -370.0f, -290.0f, 260.0f, 68.0f);
+                                              -342.0f, -290.0f, 244.0f, 68.0f);
     pthread_mutex_lock(&g_ig_lock);
     g_last_btn_rect = r;
     pthread_mutex_unlock(&g_ig_lock);
@@ -735,15 +735,20 @@ bool ingame_options_draw(float disp_w, float disp_h, float scale, int safe_x, in
             snprintf(msg, sizeof msg, "Some changes apply after restarting the game.");
 
         float nfs = ImGui::GetFontSize() * 0.85f;
-        ImVec2 mts = font->CalcTextSizeA(nfs, FLT_MAX, 0, msg);
-        dl->AddText(font, nfs, ImVec2(wp.x + side_pad, ry + (restart_h - mts.y) * 0.5f),
-                    IM_COL32(100, 48, 0, 255), msg);
-
         float by = ry + restart_h * 0.16f, bh_r = restart_h * 0.68f;
+        const char *bl = "Restart Game";
+        float bw_r = ImGui::CalcTextSize(bl).x + 28 * scale;
+        float bw_yes = ImGui::CalcTextSize("Yes, restart").x + 26 * scale;
+        float bw_no = ImGui::CalcTextSize("Cancel").x + 26 * scale;
+        float btns_x = ask_state == 0 ? (wp.x + w - side_pad - bw_r)
+                                      : (wp.x + w - side_pad - bw_yes - bw_no - 10 * scale);
+        float msg_wrap = fmaxf(80.0f * scale, btns_x - (wp.x + side_pad) - 14 * scale);
+        ImVec2 mts = font->CalcTextSizeA(nfs, msg_wrap, msg_wrap, msg);
+        dl->AddText(font, nfs, ImVec2(wp.x + side_pad, ry + (restart_h - mts.y) * 0.5f),
+                    IM_COL32(100, 48, 0, 255), msg, NULL, msg_wrap);
+
         if (ask_state == 0) {
-            const char *bl = "Restart Game";
-            float bw_r = font->CalcTextSizeA(nfs, FLT_MAX, 0, bl).x + 28 * scale;
-            ImGui::SetCursorScreenPos(ImVec2(wp.x + w - side_pad - bw_r, by));
+            ImGui::SetCursorScreenPos(ImVec2(btns_x, by));
             ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(230, 0, 18, 255));
             ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, 255));
             if (ImGui::Button(bl, ImVec2(bw_r, bh_r))) {
@@ -758,9 +763,7 @@ bool ingame_options_draw(float disp_w, float disp_h, float scale, int safe_x, in
                 banner_back = true;
                 game_ui_sfx(UI_SFX_BACK);
             }
-            float bw_yes = font->CalcTextSizeA(nfs, FLT_MAX, 0, "Yes, restart").x + 24 * scale;
-            float bw_no = font->CalcTextSizeA(nfs, FLT_MAX, 0, "Cancel").x + 24 * scale;
-            ImGui::SetCursorScreenPos(ImVec2(wp.x + w - side_pad - bw_yes - bw_no - 10 * scale, by));
+            ImGui::SetCursorScreenPos(ImVec2(btns_x, by));
             ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(230, 0, 18, 255));
             ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, 255));
             if (ImGui::Button("Yes, restart", ImVec2(bw_yes, bh_r))) {

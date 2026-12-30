@@ -59,15 +59,15 @@ static void test_f1_mutual_exclusion(void) {
 static void test_ultrawide_button_projection(void) {
     // 3440x1440 Wide view: vis = [0, 0, 1, 1], 2D UI lives in centered 2560x1440 box [440..3000]
     IngameBtnRect r_wide = ingame_btn_project_rect(0.0f, 0.0f, 1.0f, 1.0f, 3440.0f, 1440.0f,
-                                                   -370.0f, -290.0f, 260.0f, 68.0f);
-    CHECK(r_wide.x >= 440.0f && (r_wide.x + r_wide.w) < 1290.0f,
-          "Wide view button inside 16:9 left half and clear of OKBtn (x=%.1f..%.1f)", r_wide.x, r_wide.x + r_wide.w);
-    CHECK(fabsf(r_wide.w - 520.0f) < 1.5f && fabsf(r_wide.h - 136.0f) < 1.5f,
+                                                   -342.0f, -290.0f, 244.0f, 68.0f);
+    CHECK(r_wide.x >= 790.0f && (r_wide.x + r_wide.w) <= 1290.0f,
+          "Wide view button inside Settings frame and clear of OKBtn (x=%.1f..%.1f)", r_wide.x, r_wide.x + r_wide.w);
+    CHECK(fabsf(r_wide.w - 488.0f) < 1.5f && fabsf(r_wide.h - 136.0f) < 1.5f,
           "2x scaled at 1440p (w=%.1f, h=%.1f)", r_wide.w, r_wide.h);
 
     // 3440x1440 16:9 Fit pillarboxed: vis = [440/3440, 0, 3000/3440, 1]
     IngameBtnRect r_fit = ingame_btn_project_rect(440.0f / 3440.0f, 0.0f, 3000.0f / 3440.0f, 1.0f, 3440.0f, 1440.0f,
-                                                  -370.0f, -290.0f, 260.0f, 68.0f);
+                                                  -342.0f, -290.0f, 244.0f, 68.0f);
     CHECK(fabsf(r_wide.x - r_fit.x) < 1.0f && fabsf(r_wide.y - r_fit.y) < 1.0f,
           "Wide view and 16:9 Fit project identically (%.1f,%.1f vs %.1f,%.1f)",
           r_wide.x, r_wide.y, r_fit.x, r_fit.y);
@@ -133,7 +133,7 @@ static void test_pre_cancel_while_open_and_touch(void) {
     IngameInputState tst = {0};
     tst.btn_visible = true;
     IngameBtnRect r = ingame_btn_project_rect(0.0f, 0.0f, 1.0f, 1.0f, 3440.0f, 1440.0f,
-                                              -370.0f, -290.0f, 260.0f, 68.0f);
+                                              -342.0f, -290.0f, 244.0f, 68.0f);
     float nx = (r.x + r.w * 0.5f) / 3440.0f;
     float ny = (r.y + r.h * 0.5f) / 1440.0f;
     CHECK(ingame_logic_touch_down(&tst, &r, nx, ny, 3440.0f, 1440.0f, 2000, false) == INGAME_ACT_OPENED && tst.open,
