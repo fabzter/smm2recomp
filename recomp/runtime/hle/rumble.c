@@ -31,8 +31,6 @@
 
 #define RUMBLE_PLAYERS 4
 #define RUMBLE_HOLD_MS 120    // the game has sent nothing for this long: the motors stop
-#define RUMBLE_RENEW_MS 60    // an unchanged non-zero value is sent to the controller again this often
-#define RUMBLE_SEND_MS 200    // the duration each SDL_RumbleGamepad call asks for
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static RumbleValue values[RUMBLE_PLAYERS][2];  // the game's latest per player, left / right device
@@ -101,14 +99,21 @@ void rumble_tick(void) {
         uint16_t low = 0, high = 0;
         if (live && g_settings.rumble) rumble_mix(dev, 2, rumble_strength(g_settings.rumble_strength), &low, &high);
         uint32_t pad = input_player_pad(p + 1);
-        bool same = pad == applied[p].pad && low == applied[p].low && high == applied[p].high;
-        if (same && (!(low | high) || now - applied[p].at_ms < RUMBLE_RENEW_MS)) continue;
+        uint64_t elapsed = now >= applied[p].at_ms ? now - applied[p].at_ms : 0;
         if (pad != applied[p].pad && applied[p].pad) {  // (the player's controller changed: stop the one it had)
-            SDL_Gamepad *old = SDL_GetGamepadFromID(applied[p].pad);
-            if (old) SDL_RumbleGamepad(old, 0, 0, 0);
+            if (applied[p].low | applied[p].high) {
+                SDL_Gamepad *old = SDL_GetGamepadFromID(applied[p].pad);
+                if (old) SDL_RumbleGamepad(old, 0, 0, 0);
+            }
+            if (!(low | high)) {
+                applied[p].pad = pad, applied[p].low = 0, applied[p].high = 0, applied[p].at_ms = now;
+                continue;
+            }
         }
+        if (!rumble_should_send(applied[p].pad, applied[p].low, applied[p].high, pad, low, high, elapsed)) continue;
+        bool same = pad == applied[p].pad && low == applied[p].low && high == applied[p].high;
         SDL_Gamepad *g = pad ? SDL_GetGamepadFromID(pad) : NULL;
-        bool ok = g && SDL_RumbleGamepad(g, low, high, RUMBLE_SEND_MS);
+        bool ok = g && SDL_RumbleGamepad(g, low, high, (low | high) ? RUMBLE_SEND_MS : 0);
         if (!same && log_on())
             LOG("[rumble] p%d motors low %u high %u -> %s%s\n", p + 1, low, high, g ? SDL_GetGamepadName(g) : "no controller",
                 g && !ok ? " (no rumble)" : "");
@@ -119,6 +124,23 @@ void rumble_tick(void) {
         }
         applied[p].pad = pad, applied[p].low = low, applied[p].high = high, applied[p].at_ms = now;
     }
+}
+
+void rumble_stop_all(void) {
+    bool any = false;
+    for (int p = 0; p < RUMBLE_PLAYERS; p++)
+        if (applied[p].pad && (applied[p].low | applied[p].high)) any = true;
+    if (!any) return;
+    // Send stop twice with a brief delay so SDL's HIDAPI rumble thread flushes over Bluetooth before exit(0).
+    for (int pass = 0; pass < 2; pass++) {
+        for (int p = 0; p < RUMBLE_PLAYERS; p++) {
+            if (!applied[p].pad || !(applied[p].low | applied[p].high)) continue;
+            SDL_Gamepad *g = SDL_GetGamepadFromID(applied[p].pad);
+            if (g) SDL_RumbleGamepad(g, 0, 0, 0);
+        }
+        SDL_Delay(25);
+    }
+    for (int p = 0; p < RUMBLE_PLAYERS; p++) applied[p].low = applied[p].high = 0;
 }
 
 // (reboot: the game's values go with it; the motors stop on the next tick, RUMBLE_HOLD_MS)

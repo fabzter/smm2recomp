@@ -7,3 +7,5 @@
 void rumble_submit(uint32_t handle, const float value[4]);
 // Main thread, after each round of events: the players' controllers' motors follow the game's latest values.
 void rumble_tick(void);
+// Main thread, before exiting on window close: stop any active motors so a BT pad isn't left vibrating.
+void rumble_stop_all(void);

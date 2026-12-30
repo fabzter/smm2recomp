@@ -1857,23 +1857,32 @@ int ui_run(void) {
                               reason:@"Game emulation"];
     ui_window_init();
     atomic_store(&ui_ready, true);
+    static uint64_t last_tick_ms;
     for (;;) {
         if (rt_reboot_requested()) return rt_reboot_requested();  // (runtime/main.c tears the game down)
+        extern void rumble_stop_all(void);
         SDL_Event e;
-        while (SDL_WaitEventTimeout(&e, 16)) {
-            if (e.type == SDL_EVENT_QUIT) { LOG("window closed\n"); exit(0); }
-            if (input_user_blocked(&e)) continue;  // scripted test runs: the real keyboard / mouse / pads do nothing
-            if (menu_handle_event(&e)) continue;
-            input_handle_event(&e);
+        bool got = SDL_WaitEventTimeout(&e, 16);
+        if (got) {
+            do {
+                if (e.type == SDL_EVENT_QUIT) { rumble_stop_all(); LOG("window closed\n"); exit(0); }
+                if (input_user_blocked(&e)) continue;  // scripted test runs: the real keyboard / mouse / pads do nothing
+                if (menu_handle_event(&e)) continue;
+                input_handle_event(&e);
+            } while (SDL_PollEvent(&e));
         }
-        menu_apply_window_requests(window);
-        extern void tvout_tick(void), ui_window_pixels(SDL_Window *, int *, int *);
-        extern float tvout_display_hz(void);
-        tvout_tick();
-        int w, h;
-        ui_window_pixels(window, &w, &h);  // (on a TV: its real pixels, runtime/ui/tvout_ios.mm)
-        layer.drawableSize = CGSizeMake(w, h);
-        float tv_hz = tvout_display_hz();  // (the game on a TV: its refresh, not the iPad's 120 Hz)
-        atomic_store(&g_display_hz, tv_hz > 0 ? tv_hz : framegen_display_hz(window));  // (SDL's display state: read on this thread)
+        uint64_t now_ms = SDL_GetTicks();
+        if (!got || now_ms - last_tick_ms >= 8) {
+            last_tick_ms = now_ms;
+            menu_apply_window_requests(window);
+            extern void tvout_tick(void), ui_window_pixels(SDL_Window *, int *, int *);
+            extern float tvout_display_hz(void);
+            tvout_tick();
+            int w, h;
+            ui_window_pixels(window, &w, &h);  // (on a TV: its real pixels, runtime/ui/tvout_ios.mm)
+            layer.drawableSize = CGSizeMake(w, h);
+            float tv_hz = tvout_display_hz();  // (the game on a TV: its refresh, not the iPad's 120 Hz)
+            atomic_store(&g_display_hz, tv_hz > 0 ? tv_hz : framegen_display_hz(window));  // (SDL's display state: read on this thread)
+        }
     }
 }

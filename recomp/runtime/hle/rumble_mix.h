@@ -16,7 +16,23 @@
 // fades end in long tails of near-zero values).
 #pragma once
 #include <math.h>
+#include <stdbool.h>
 #include <stdint.h>
+
+#define RUMBLE_UPDATE_MS 100  // coalesce active intensity ramps/fades to ~10 Hz (avoids flooding BT/BLE links)
+#define RUMBLE_RENEW_MS  120  // renew unchanged active effects before RUMBLE_SEND_MS expires
+#define RUMBLE_SEND_MS   250  // duration requested per SDL_RumbleGamepad call
+
+static inline bool rumble_should_send(uint32_t prev_pad, uint16_t prev_low, uint16_t prev_high,
+                                      uint32_t pad, uint16_t low, uint16_t high, uint64_t elapsed_ms) {
+    bool active = (low | high) != 0;
+    bool prev_active = (prev_low | prev_high) != 0;
+    if (pad != prev_pad) return active;
+    if (!active && !prev_active) return false;
+    if (active != prev_active) return true;  // idle <-> active: send immediately
+    if (low != prev_low || high != prev_high) return elapsed_ms >= RUMBLE_UPDATE_MS;
+    return elapsed_ms >= RUMBLE_RENEW_MS;
+}
 
 typedef struct {
     float amp_low, freq_low, amp_high, freq_high;  // nn::hid::VibrationValue's layout

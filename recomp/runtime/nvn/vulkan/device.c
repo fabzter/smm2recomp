@@ -1196,20 +1196,30 @@ void backend_clear_window(void) {
 int ui_run(void) {
     ui_window_init();
     atomic_store(&ui_ready, true);
+    static uint64_t last_tick_ms;
     for (;;) {
         if (rt_reboot_requested()) return rt_reboot_requested();  // (runtime/main.c tears the game down)
+        extern void rumble_stop_all(void);
         SDL_Event e;
-        while (SDL_WaitEventTimeout(&e, 16)) {
-            if (e.type == SDL_EVENT_QUIT) {
-                LOG("window closed\n");
-                exit(0);
-            }
-            extern bool input_user_blocked(const SDL_Event *e);
-            if (input_user_blocked(&e)) continue;  // scripted test runs: the real keyboard / mouse / pads do nothing (as metal.m)
-            if (menu_handle_event(&e)) continue;
-            input_handle_event(&e);
+        bool got = SDL_WaitEventTimeout(&e, 16);
+        if (got) {
+            do {
+                if (e.type == SDL_EVENT_QUIT) {
+                    rumble_stop_all();
+                    LOG("window closed\n");
+                    exit(0);
+                }
+                extern bool input_user_blocked(const SDL_Event *e);
+                if (input_user_blocked(&e)) continue;  // scripted test runs: the real keyboard / mouse / pads do nothing (as metal.m)
+                if (menu_handle_event(&e)) continue;
+                input_handle_event(&e);
+            } while (SDL_PollEvent(&e));
         }
-        menu_apply_window_requests(window);
-        atomic_store(&g_display_hz, framegen_display_hz(window));  // (SDL's display state: read on this thread)
+        uint64_t now_ms = SDL_GetTicks();
+        if (!got || now_ms - last_tick_ms >= 8) {
+            last_tick_ms = now_ms;
+            menu_apply_window_requests(window);
+            atomic_store(&g_display_hz, framegen_display_hz(window));  // (SDL's display state: read on this thread)
+        }
     }
 }

@@ -62,12 +62,25 @@ static void test_odd_values(void) {
     CHECK("strength clamps", lo == 65535 && hi == 65535);
 }
 
+static void test_pacing(void) {
+    CHECK("idle->idle skipped", !rumble_should_send(1, 0, 0, 1, 0, 0, 500));
+    CHECK("idle->active immediate", rumble_should_send(1, 0, 0, 1, 1000, 0, 0));
+    CHECK("active->idle immediate", rumble_should_send(1, 1000, 0, 1, 0, 0, 0));
+    CHECK("active changed coalesced before 100ms", !rumble_should_send(1, 1000, 0, 1, 2000, 0, RUMBLE_UPDATE_MS - 1));
+    CHECK("active changed sent at 100ms", rumble_should_send(1, 1000, 0, 1, 2000, 0, RUMBLE_UPDATE_MS));
+    CHECK("active same skipped before renew", !rumble_should_send(1, 1000, 0, 1, 1000, 0, RUMBLE_RENEW_MS - 1));
+    CHECK("active same renewed at renew", rumble_should_send(1, 1000, 0, 1, 1000, 0, RUMBLE_RENEW_MS));
+    CHECK("pad changed idle skipped", !rumble_should_send(1, 1000, 0, 2, 0, 0, 0));
+    CHECK("pad changed active sent", rumble_should_send(1, 1000, 0, 2, 1000, 0, 0));
+}
+
 int main(void) {
     test_silent();
     test_bands();
     test_devices();
     test_curve_and_strength();
     test_odd_values();
+    test_pacing();
     printf(failures ? "rumble mix: %d FAILED\n" : "rumble mix: all pass\n", failures);
     return failures != 0;
 }
