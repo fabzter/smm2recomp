@@ -151,7 +151,8 @@ RT_HDRS  := $(wildcard runtime/*.h) $(wildcard runtime/platform/*.h) $(wildcard 
             $(wildcard runtime/net/*.h) \
             $(GAMEDIR)/game.mk
 UI_SRC   := $(wildcard runtime/ui/*.mm)
-UI_OBJ   := $(patsubst runtime/%.mm,$(B)/rt/%.o,$(UI_SRC))
+UI_C_SRC := $(wildcard runtime/ui/*.c)
+UI_OBJ   := $(patsubst runtime/%.mm,$(B)/rt/%.o,$(UI_SRC)) $(patsubst runtime/%.c,$(B)/rt/%.o,$(UI_C_SRC))
 IMGUI_OBJ := $(B)/imgui/imgui.o $(B)/imgui/imgui_draw.o $(B)/imgui/imgui_tables.o $(B)/imgui/imgui_widgets.o \
              $(B)/imgui/imgui_impl_sdl3.o
 
@@ -684,6 +685,15 @@ build/test_rumble_mix: tools/test_rumble_mix.c runtime/hle/rumble_mix.h
 test-rumble-mix: build/test_rumble_mix
 	./build/test_rumble_mix
 .PHONY: test-rumble-mix
+
+# Unified Option Registry (runtime/ui/options_registry.h): shared option table & predicates, no GUI files
+build/test_options_registry: tools/test_options_registry.c runtime/ui/options_registry_core.c runtime/ui/options_registry.h \
+                             runtime/settings.c runtime/settings.h
+	@mkdir -p build
+	$(HOSTCC_TEST) -std=gnu11 -O1 -Wall -Iruntime -Iruntime/nvn -o $@ tools/test_options_registry.c runtime/ui/options_registry_core.c runtime/settings.c -lm
+test-options-registry: build/test_options_registry
+	./build/test_options_registry
+.PHONY: test-options-registry
 
 # The name entry's character set for the console's fonts (runtime/ui/glyph_set.h), no game files
 build/test_glyph_set: tools/test_glyph_set.c runtime/ui/glyph_set.h
