@@ -221,6 +221,35 @@ static const char *host_sym(uint64_t pc, uint64_t *offset) {
     return s ? s : plat_symbol(pc, offset);
 }
 
+static pthread_mutex_t g_log_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t g_log_once = PTHREAD_ONCE_INIT;
+static char g_log_file[1024];
+static size_t g_log_cap;
+
+// Optional size-capped log, only when the launcher enables debug logging with LARECOMP_LOG_FILE.
+static void log_configure(void) {
+    const char *path = getenv("LARECOMP_LOG_FILE");
+    if (!path || !*path) return;
+    const char *mb = getenv("RECOMP_LOG_MAX_MB");
+    long limit = mb ? atol(mb) : 64;
+    if (limit <= 0) limit = 64;
+    snprintf(g_log_file, sizeof g_log_file, "%s", path);
+    g_log_cap = (size_t)limit * 1024u * 1024u;
+}
+
+static void log_rotate_if_needed(void) {
+    if (!g_log_cap) return;
+    fflush(stderr);
+    long pos = ftell(stderr);
+    if (pos < 0 || (unsigned long long)pos <= g_log_cap) return;
+    char old[sizeof g_log_file + 8];
+    snprintf(old, sizeof old, "%s.1", g_log_file);
+    remove(old);
+    if (rename(g_log_file, old) == 0 && freopen(g_log_file, "w", stderr)) {
+        setvbuf(stderr, NULL, _IOLBF, 0);
+    }
+}
+
 void rt_log(const char *fmt, ...) {
     static int timed = -1;
     static uint64_t t0;
@@ -232,7 +261,15 @@ void rt_log(const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(buf + n, sizeof buf - (size_t)n, fmt, ap);
     va_end(ap);
+    pthread_once(&g_log_once, log_configure);
+    if (!g_log_cap) {
+        fputs(buf, stderr);
+        return;
+    }
+    pthread_mutex_lock(&g_log_lock);
     fputs(buf, stderr);
+    log_rotate_if_needed();
+    pthread_mutex_unlock(&g_log_lock);
 }
 
 void rt_fatal_trace(void) {

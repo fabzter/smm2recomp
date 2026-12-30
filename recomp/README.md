@@ -49,6 +49,11 @@ On macOS, `make run-smm2` launches the game through LaunchServices (`tools/lance
 precise timers. Running `build/smm2/smm2recomp` directly from a shell is timer-coalesced/App Nap throttled to roughly
 30–40 fps and understates its performance.
 
+Source launches on macOS keep no log files by default: output is discarded and stale `smm2recomp*.log` files in the
+data folder are removed. Set `SMM2_DEBUG=1` (`SMM2_DEBUG=1 make -C recomp run-smm2`) to write and retain
+`private/smm2/smm2recomp.log`; debug logs rotate at 64 MiB per chunk (`RECOMP_LOG_MAX_MB` overrides the cap) and keep
+the three previous sessions.
+
 `make smm2` runs three steps you can also run alone (`make -C recomp GAME=smm2 setup | gen | all`): `setup` lays
 the files out in `private/smm2/extracted/` (exefs copied, romfs as links: the update's files over the base
 game's, nothing duplicated), `gen` recompiles `sdk` and `main` to C in `generated/smm2/` (about a minute), and
@@ -306,6 +311,7 @@ Added for SMM2:
 
 | Variable | Effect |
 |---|---|
+| `SMM2_DEBUG=1` | (macOS source run) enable and retain the log (`smm2recomp.log`); off by default, when off output is discarded and old logs are removed |
 | `SMM2_SEED=<n>` | fixed seed for the game's global random generator: every boot shows the same title course and frames repeat exactly (`4`: the course Ryujinx shows) |
 | `LARECOMP_CG_SHOT=<frame>` or `<first>:<last>:<step>` | capture the window through the window server (colour-managed, like the Ryujinx reference grabs); with a range, `LARECOMP_SHOT_PATH` is a printf pattern (`shot_%05d.png`). For comparisons: `LARECOMP_WINDOW=1280x720 LARECOMP_SCALE=1` |
 | `LARECOMP_NO_SHADER_PREFETCH=1` | build shaders and pipelines on first use, inline (the default prefetch mode starts a submission's builds side by side before its draws run, and a draw waits only for its own; `docs/superpowers/specs/2026-10-20-shader-prefetch-design.md`) |

@@ -7,6 +7,10 @@ precise timers (60 fps locked here and in the sibling recomp projects). `open` d
 the shell environment, so this helper wraps the source-build executable in a temporary .app
 whose launcher forwards the game's environment and arguments.
 
+Logging is off by default: output goes to /dev/null and stale launcher logs are removed.
+Set SMM2_DEBUG=1 to write and retain smm2recomp.log (rotated, capped by RECOMP_LOG_MAX_MB,
+default 64 MiB per chunk).
+
 Usage: tools/lancer_macos.py <exe> <data_dir> [game args...]
 """
 
@@ -32,11 +36,29 @@ PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 ENV_PREFIXES = ("LARECOMP_", "RECOMP_", "SMM2_", "SDL_", "MTL_", "METAL_", "DYLD_")
 
 
+def log_files(log: str) -> list[str]:
+    stem = log[:-4] if log.endswith(".log") else log
+    prev = stem + ".previous.log"
+    return [log, log + ".1", prev, prev + "2", prev + "3"]
+
+
+def clear_logs(log: str) -> None:
+    for path in log_files(log):
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+
+
 def rotate_logs(log: str) -> None:
     """Keep the three previous sessions, as the runtime does for its .app builds."""
     stem = log[:-4] if log.endswith(".log") else log
     prev = stem + ".previous.log"
     p2, p3 = prev + "2", prev + "3"
+    try:
+        os.remove(log + ".1")
+    except FileNotFoundError:
+        pass
     try:
         os.remove(p3)
     except FileNotFoundError:
@@ -46,6 +68,11 @@ def rotate_logs(log: str) -> None:
             os.replace(src, dst)
         except FileNotFoundError:
             pass
+
+
+def env_flag(name: str) -> bool:
+    value = os.environ.get(name, "").strip().lower()
+    return value not in ("", "0", "false", "no", "off")
 
 
 def main() -> int:
@@ -71,22 +98,34 @@ def main() -> int:
     env = "".join(
         f"export {k}={shlex.quote(v)}\n"
         for k, v in os.environ.items()
-        if k.startswith(ENV_PREFIXES)
+        if k.startswith(ENV_PREFIXES) and k != "LARECOMP_LOG_FILE"
     )
     cmd = "".join(" " + shlex.quote(a) for a in args)
+    debug = env_flag("SMM2_DEBUG")
     log = os.path.join(data, "smm2recomp.log")
-    rotate_logs(log)
+    if debug:
+        rotate_logs(log)
+        log_env = f"export LARECOMP_LOG_FILE={shlex.quote(log)}\n"
+        redirect = f"> {shlex.quote(log)} 2>&1"
+    else:
+        clear_logs(log)
+        log_env = "unset LARECOMP_LOG_FILE\n"
+        redirect = "> /dev/null 2>&1"
     run = os.path.join(contents, "MacOS", "run")
     with open(run, "w") as f:
         f.write(
             "#!/bin/sh\n"
             + env
+            + log_env
             + f"cd {shlex.quote(data)} || exit 1\n"
-            + f"exec {shlex.quote(exe)}{cmd} > {shlex.quote(log)} 2>&1\n"
+            + f"exec {shlex.quote(exe)}{cmd} {redirect}\n"
         )
     os.chmod(run, 0o755)
     subprocess.run(["/usr/bin/open", "-n", app], check=True)
-    print(f"Launched Super Mario Maker 2 via LaunchServices (log: {log})")
+    if debug:
+        print(f"Launched Super Mario Maker 2 via LaunchServices (debug log: {log})")
+    else:
+        print("Launched Super Mario Maker 2 via LaunchServices (logging off; SMM2_DEBUG=1 enables logs)")
     return 0
 
 
