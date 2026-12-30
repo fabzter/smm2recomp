@@ -54,6 +54,28 @@ data folder are removed. Set `SMM2_DEBUG=1` (`SMM2_DEBUG=1 make -C recomp run-sm
 `private/smm2/smm2recomp.log`; debug logs rotate at 64 MiB per chunk (`RECOMP_LOG_MAX_MB` overrides the cap) and keep
 the three previous sessions.
 
+### Bluetooth controller latency (macOS)
+
+On 8BitDo Ultimate 2 Wireless (BLE), turning macOS **Game Mode** off for `Super Mario Maker 2.app` (remembered per
+app) and bundling SDL3 `3.4.22` (`tools/build_deps_macos.sh`) resolved noticeable `.app` vs. bare-binary input delay.
+Places to check if further lag appears:
+
+1. **macOS Game Mode (`tools/bundle_macos.sh` `LSApplicationCategoryType = public.app-category.games`):** Engages
+   automatically in fullscreen on `.app` builds and tightens Bluetooth polling, which can cause BLE packet-queue lag.
+   Toggle Game Mode off from the macOS menu bar or test windowed (`F11`).
+2. **`GameController.framework` contention (`tools/bundle_macos.sh` `GCSupportsControllerUserInteraction`):** In
+   `.app` builds, `GCHIDLib.plugin` / `_GCLegacyDeviceSession` still runs alongside SDL3's HIDAPI driver
+   (`SDL_mfijoystick.m` ignores the `GCController` object for 8BitDo pads). Test removing
+   `GCSupportsControllerUserInteraction` from `Info.plist` and/or launching with `SDL_JOYSTICK_MFI=0`.
+3. **macOS `bluetoothd` BLE scheduling / 2.4 GHz interference:** macOS BLE HID slots can back up under RF contention
+   (Wi-Fi or nearby 2.4 GHz USB receivers) or competing Bluetooth audio; test disconnecting competing devices or forcing
+   low-latency BLE connection parameters (e.g. `mac-controller-lag-fix`).
+4. **Metal swapchain queuing (`runtime/nvn/metal.m` `layer.maximumDrawableCount = 3`):** Affects keyboard and controllers
+   equally; if keyboard input also feels delayed (such as at high resolution or Wide view), test lowering
+   `maximumDrawableCount` to `2` when `frame_gen` is off or fencing `nvnWindowAcquireTexture` in `runtime/nvn/objects.c`.
+5. **BLE rumble traffic (`runtime/hle/rumble.c`):** SDL3 dispatches 8BitDo HIDAPI rumble asynchronously, but BLE output
+   reports still share airtime with input packets; toggle **F1 → Controls → Rumble: Off** to rule it out.
+
 `make smm2` runs three steps you can also run alone (`make -C recomp GAME=smm2 setup | gen | all`): `setup` lays
 the files out in `private/smm2/extracted/` (exefs copied, romfs as links: the update's files over the base
 game's, nothing duplicated), `gen` recompiles `sdk` and `main` to C in `generated/smm2/` (about a minute), and
