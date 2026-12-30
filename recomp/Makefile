@@ -518,8 +518,14 @@ embed-server:
 	cd ../core && rustup target add $(EMBED_TRIPLE) >/dev/null 2>&1; $(EMBED_ENV) CARGO_PROFILE_RELEASE_DEBUG=0 cargo build -p mmk-embed --release --target $(EMBED_TRIPLE)
 
 # Run from the data folder (saves, settings and shader caches go there); RUN_ARGS / env vars as the runtime reads them
+ifeq ($(PLATFORM),macos)
+# (LaunchServices, not a direct shell child: macOS otherwise throttles timers/App Nap to ~30 fps)
+run: all
+	$(CURDIR)/tools/lancer_macos.py "$(abspath $(EXE))" "$(abspath $(DATA))" extracted $(RUN_ARGS)
+else
 run: all
 	cd $(DATA) && $(CURDIR)/$(EXE) extracted $(RUN_ARGS)
+endif
 
 gen-objs: $(GEN_OBJ)
 

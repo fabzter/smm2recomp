@@ -45,6 +45,10 @@ You need your own extracted dump: the base game's RomFS and the v3.0.3 update's 
     make -C recomp smm2        # setup (checks the v3.0.3 build ids, links the RomFS), recompile, build
     make -C recomp run-smm2    # play: runs build/smm2/smm2recomp from private/smm2 (saves, settings, caches there)
 
+On macOS, `make run-smm2` launches the game through LaunchServices (`tools/lancer_macos.py`, a temporary .app) so it gets
+precise timers. Running `build/smm2/smm2recomp` directly from a shell is timer-coalesced/App Nap throttled to roughly
+30–40 fps and understates its performance.
+
 `make smm2` runs three steps you can also run alone (`make -C recomp GAME=smm2 setup | gen | all`): `setup` lays
 the files out in `private/smm2/extracted/` (exefs copied, romfs as links: the update's files over the base
 game's, nothing duplicated), `gen` recompiles `sdk` and `main` to C in `generated/smm2/` (about a minute), and
