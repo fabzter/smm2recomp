@@ -17,6 +17,7 @@
 
 #include "imgui.h"
 #include "option_rows.h"
+#include "options_registry.h"
 #include "theme_draw.h"
 #include "imgui_internal.h"  // (NavCursorVisible)
 #include "osk.h"
@@ -741,58 +742,41 @@ static void header(const char *t) {
 
 static void hint(const char *t) {
     ImGui::PushTextWrapPos(0);
-    ImGui::TextDisabled("%s", t);
+    if (opt_is_ingame_style()) ImGui::TextColored(ImVec4(122 / 255.0f, 92 / 255.0f, 50 / 255.0f, 1.0f), "%s", t);
+    else ImGui::TextDisabled("%s", t);
     ImGui::PopTextWrapPos();
 }
 
-// A row with a label on the left and a choice of options on the right (dpad left/right cycles).
-// reserve: room kept free right of the combo (a button on the same line)
-static bool choice(const char *label, int *value, const char *const *names, int n, float reserve = 0) {
-    ImGui::PushID(label);
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(label);
-    ImGui::SameLine(ImGui::GetContentRegionAvail().x * 0.45f);
-    bool changed = false;
-    ImGui::SetNextItemWidth(reserve > 0 ? -reserve : -1);
-    if (ImGui::BeginCombo("##c", names[*value])) {
-        for (int i = 0; i < n; i++) {
-            if (ImGui::Selectable(names[i], i == *value)) { *value = i; changed = true; }
-            if (i == *value) ImGui::SetItemDefaultFocus();
-        }
-        ImGui::EndCombo();
+extern "C" bool net_backend_restart_needed(void);
+extern "C" bool usermods_changed_since_start(void);
+extern "C" void ingame_options_close(void);
+
+extern "C" void options_close_active(void) {
+    set_open(false);
+    ingame_options_close();
+}
+
+extern "C" bool menu_any_restart_pending(const char **reason_out) {
+    if (options_restart_needed(reason_out)) return true;
+    if (net_backend_restart_needed()) {
+        if (reason_out) *reason_out = "Online service";
+        return true;
     }
-    if (ImGui::IsItemFocused() && !ImGui::IsPopupOpen("##c")) {
-        if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight) || ImGui::IsKeyPressed(ImGuiKey_RightArrow)) {
-            *value = (*value + 1) % n; changed = true;
-        }
-        if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft) || ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) {
-            *value = (*value + n - 1) % n; changed = true;
-        }
+    if (usermods_changed_since_start()) {
+        if (reason_out) *reason_out = "Mods";
+        return true;
     }
-    ImGui::PopID();
-    return changed;
+    return false;
 }
 
 extern "C" void input_pads_reassign(void);  // runtime/hle/input.c
-
-static bool toggle(const char *label, bool *v) {
-    const char *names[] = {"Off", "On"};
-    int i = *v;
-    bool ch = choice(label, &i, names, 2);
-    *v = i;
-    return ch;
-}
-
 extern "C" void renderer_get_scale(float *sx, float *sy);
 extern "C" bool game_native_view_supported(void);  // runtime/game_hooks.c: the game has a native view (SMM2)
 extern "C" int input_pad_family(void);  // runtime/hle/input.c
 extern "C" double output_scale_dynamic_factor(void);
 
-// ---- the tabs' pages (owner, 2026-12-17, ~/.switchboard/share/menu-review/proposal.md): Game, Screen & Sound,
-// Controls, Online, Mods, Advanced, and the bar under them (Resume, Restart game, Quit on the desktop). Every row has
-// a plain name and a one-line hint; a tag says what a change needs ("Restart": the game restarted).
 #if (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE) || defined(__ANDROID__)
-#define MENU_MOBILE 1  // (iOS, Android: always the whole screen, no window, no keyboard shortcuts to tell)
+#define MENU_MOBILE 1
 #endif
 static bool desktop(void) {
 #ifdef MENU_MOBILE
@@ -802,129 +786,8 @@ static bool desktop(void) {
 #endif
 }
 
-static void tab_game(void) {
-    opt_begin("##game", ImGui::GetFontSize() / 34);
-    opt_section("Game");
-    {   // what the game is told the console's language is: its text follows this (runtime/settings.c)
-        char autol[64];
-        snprintf(autol, sizeof autol, "Auto (%s)", settings_language_name());
-        const char *names[N_LANGUAGES];
-        names[0] = autol;
-        for (int i = 1; i < N_LANGUAGES; i++) names[i] = g_language_names[i];
-        opt_tag("Restart");
-        opt_hint("The game's text language.");
-        if (opt_choice("Language", &g_settings.language, names, N_LANGUAGES, LANG_AUTO,
-                       "The game's text language, as its own system setting. Auto: this device's language where the "
-                       "game has it, else English. Applies when the game restarts (Restart game, below)."))
-            settings_save();
-    }
-    opt_hint("Straight to the title screen when the game starts.");
-    if (opt_toggle("Skip logos at start", &g_settings.skip_intro, false,
-                   "Skips the opening logos and goes straight to the title screen when the game starts."))
-        settings_save();
-    opt_section("Where are the other settings?");
-    opt_hint("100 Mario, quick retry, SMM1 features and co-op: the Mods tab.");
-    if (opt_button("Mods", "100 Mario Challenge, quick retry, SMM1's features, co-op and the mods you add are on the "
-                   "Mods tab."))
-        g_tab_request = 2;
-    opt_hint("The online service, its domain and token, the offline course pack.");
-    if (opt_button("Online", "The online service (OpenCourse World or your own server), its domain and token, and the "
-                   "offline course pack are on the Online tab."))
-        g_tab_request = 3;
-    opt_hint("Graphics, shaders, preload, word filter, version.");
-    if (opt_button("Advanced", "Graphics, shader preparation, the FPS counter, reverb, course preloading, the word "
-                   "filter, broken courses and the version are on the Advanced tab."))
-        g_tab_request = 6;
-    opt_end();
-}
-
-static void tab_screen(void) {
-    opt_begin("##screen", ImGui::GetFontSize() / 34);
-    opt_section("Picture");
-#ifdef GAME_LA_SETTINGS  // (Link's Awakening's widened camera; nothing reads it in SMM2, which stays 16:9 with bars: #123)
-    const char *aspects[] = {"Unlocked", "Original 16:9"};
-    opt_choice("Aspect ratio", &g_settings.aspect, aspects, 2, ASPECT_UNLOCKED,
-               "Unlocked: the view fills the window, so wider (or taller) windows show more of the island - up to "
-               "ultrawide; houses and dungeons keep their framing. Original 16:9: the game's own framing, with bars.");
-#endif
-    {   // (#151: the iPhone Duo's inner display, an iPad, a 16:10 Mac: runtime/nvn/output_scale.c; ini screen_fit)
-        const char *fits[] = {"Whole", "Zoom", "Fill"};
-        opt_hint("For screens that aren't 16:9: bars, halfway, or cropped.");
-        opt_choice("Picture fit", &g_settings.screen_fit, fits, N_FITS, FIT_FIT,
-                   "For screens that aren't 16:9 (iPad, the Surface Duo's inner display, 16:10 Macs). Whole: the whole "
-                   "picture, with black bars. Fill: no bars - the picture is enlarged to cover the screen (never "
-                   "stretched) and its edges are cut off, so the HUD's corners and the Course Maker's side menus can "
-                   "be cut. Zoom: halfway between the two.");
-    }
-    if (game_native_view_supported()) {  // (SMM2: games/smm2/native_view.c; ini native_view, as before)
-        opt_hint("Courses in your screen's own shape instead of 16:9 with bars.");
-        opt_toggle("Wide view (experimental)", &g_settings.native_view, false,
-                   "For screens that aren't 16:9: the course is shown in your screen's own shape instead of a 16:9 "
-                   "picture with bars - more of the course, nothing stretched (the Switch's view is always inside it). "
-                   "All course play (any course, Endless and 100 Mario, local co-op) and the title screen; menus "
-                   "and the Course Maker stay 16:9. Areas smaller than the view get bars on that side only. Picture "
-                   "fit (Zoom / Fill) doesn't apply while it's showing. Always 16:9 in online multiplayer (every "
-                   "player must see the same course) and in recordings, replays and the benchmark.");
-        if (g_settings.native_view) {  // (games/smm2/native_view.c widescreen_bg_fill; ini bg_fill; hidden while off)
-            const char *fills[] = {"Repeat", "Zoomed", "Mirrored"};
-            opt_hint("Wide view: what fills the rows past a flat background's art.");
-            opt_choice("Background fill", &g_settings.bg_fill, fills, N_BGFILL, BGFILL_ZOOM,
-                       "Super Mario Bros., Super Mario Bros. 3 and Super Mario World backgrounds are drawn for the "
-                       "Switch's 16:9 view, so the extra rows Wide view shows above or below them repeat the art. "
-                       "Zoomed (the default): the background enlarged to the picture's height, its pixels kept even (its "
-                       "sides cut off a little; it scrolls as fast as on the Switch). Repeat: as the game "
-                       "draws it. Mirrored: the art "
-                       "mirrored at its edge. Areas that stop low: see Top of low areas. New Super Mario Bros. U and "
-                       "Super Mario 3D World backgrounds aren't changed.");
-            const char *lows[] = {"Fade to black", "Show background"};
-            opt_hint("Wide view: the rows above an area that stops low.");
-            opt_choice("Top of low areas", &g_settings.low_area, lows, N_LOWAREA, LOWAREA_SHOW,
-                       "Some areas (and title screens) stop low: on the Switch the view never goes above a line 14 "
-                       "blocks up. Wide view shows the rows above that line. Show background (the default): they show the background, "
-                       "filled as Background fill says (in New Super Mario Bros. "
-                       "U and Super Mario 3D World: as the game draws it). Fade to black: they fade to black, as before.");
-        }
-    }
-    opt_hint("The on-screen controller goes into the bars when they're big enough.");
-    opt_toggle("Touch controls in the bars", &g_settings.touch_in_bars, true,
-               "When the picture has black bars beside it (Picture fit Whole or Zoom on an iPad, the Surface Duo's "
-               "inner display, an ultrawide screen) and they're big enough, the on-screen controller goes into them "
-               "instead of over the game (while Wide view is on it's always over the game). Off: always over the game.");
-    if (desktop()) {
-        bool fs = g_settings.fullscreen;
-        opt_hint("Also F11, Alt+Enter or Cmd+Ctrl+F.");
-        if (opt_toggle("Full screen", &fs, false, "Fills the screen. Also: F11, Alt+Enter or Cmd+Ctrl+F.")) {
-            g_settings.fullscreen = fs;
-            g_want_fullscreen_apply.store(true);
-        }
-    }
-    opt_section("Sound");
-    float pct = roundf(g_settings.volume * 100);
-    opt_hint("100% is the game's own level.");
-    if (opt_slider("Volume", &pct, 0, 200, 5, 100, "%g%%",
-                   "The game's volume. 100% is the game's own level; above it, louder."))
-        g_settings.volume = pct / 100.0f;
-    if (desktop()) {
-        opt_hint("Silent while another window is in front.");
-        opt_toggle("Mute in background", &g_settings.mute_in_background, false,
-                   "Silences the game while its window is not in front (another app has focus, or it is minimized) or "
-                   "the app is in the background. The game keeps running; the sound fades back when you return.");
-    }
-    opt_section("Menu");
-    opt_hint("The look of this menu.");
-    opt_choice("Menu style", &g_settings.theme, g_theme_names, N_THEMES, THEME_DEFAULT,
-               "The colours of this menu. Default: forest green and gold. NES: the 8-bit look of NES.css - dark panels, thick white borders, square edges and stepped corners.\n\n"
-               "Styled after https://nostalgic-css.github.io/NES.css/");
-    opt_end();
-}
-
-
-// Mods: the game's own mods (runtime/game_rows.h game_mod_items: grouped, plain names, a hint each; or the switches as
-// they come, game_mod_toggles), the mods the player added and GameBanana (runtime/ui/mods_page.mm). The tab shows only
-// when a game has some.
 typedef struct { const char *label, *desc; bool *value; bool def; } GameModToggle;
 extern "C" int game_mod_toggles(const GameModToggle **out);
-extern "C" void game_mod_toggles_changed(void);
 typedef struct {
     const char *label, *desc;
     bool (*available)(void);
@@ -932,33 +795,23 @@ typedef struct {
     const char *choice_label;
     const char *const *choices;
     int nchoices;
-    const char *(*why)(void);  // greyed out: a few words on why (shown on the row; NULL or "": none)
-} GameModTrigger;  // (runtime/game_hooks.c)
+    const char *(*why)(void);
+} GameModTrigger;
 extern "C" int game_mod_triggers(const GameModTrigger **out);
-extern "C" bool launcher_has_settings(void);   // runtime/ui/launcher.mm: the app's rows (desktop)
-extern "C" bool online_rows_available(void);   // runtime/ui/online_rows.mm: the Online section (backend)
-extern "C" void online_rows(void);
-void mods_page(void);          // runtime/ui/mods_page.mm: the tab's pages (built-in, my mods, get mods)
-bool mods_page_used_back(void);  // (B left a mod's page there: the menu stays open)
-void mods_advanced_rows(void);   // ... the game's rows on the Advanced tab
-void menu_close(void) { set_open(false); }
-static void tab_mods(void) {
-    opt_begin("##mods", ImGui::GetFontSize() / 34);
-    mods_page();
-    opt_end();
-}
+extern "C" bool launcher_has_settings(void);
+extern "C" bool launcher_update_rows(void);
+extern "C" bool launcher_files_rows(void);
+extern "C" bool online_rows_available(void);
+void mods_page(void);
+bool mods_page_used_back(void);
+void online_service_widget(void);
+void course_source_rows(void);
+void course_pack_rows(bool page);
+void mods_advanced_rows(void);
+extern "C" void rt_request_reboot(int kind);
 
-void online_page(void);  // runtime/ui/mods_page.mm: the online service, its fields, the course pack, app updates
-static void tab_online(void) {
-    opt_begin("##online", ImGui::GetFontSize() / 34);
-    online_page();
-    opt_end();
-}
-
-extern "C" void rt_request_reboot(int kind);  // runtime/main.c (RT_REBOOT_TITLE = 2: the start screen)
-// "v0.5.3" and, in an app bundle (iOS, the macOS app), its build number: "v0.5.3 (330)"
 #ifndef RECOMP_VERSION
-#define RECOMP_VERSION "dev"  // (the Makefile passes the tag or git's description)
+#define RECOMP_VERSION "dev"
 #endif
 static const char *app_version(void) {
     static char v[64];
@@ -972,144 +825,16 @@ static const char *app_version(void) {
     return v;
 }
 
-static void tab_advanced(void) {
-    opt_begin("##advanced", ImGui::GetFontSize() / 34);
-    opt_section("Graphics");
-    // display order -> RES_* (the ini / enum order predates the menu order)
-    // (up to 4x: 7680 x 4320, 8K - more only ran out of GPU memory, and sat next to 75% in the list)
-    // (Match display in the middle: left from it 75% / 50% / 25%, right Dynamic then 1x-4x; user 2026-10-11)
-    static const char *res[] = {"25%", "50%", "75%", "Match display", "Dynamic", "1x", "2x", "3x", "4x"};
-    static const int res_mode[] = {RES_Q25, RES_Q50, RES_Q75, RES_MATCH, RES_DYNAMIC, 1, 2, 3, 4};
-    enum { RES_MATCH_AT = 3 };
-    enum { NRES = sizeof res_mode / sizeof res_mode[0] };
-    {
-        int ri = RES_MATCH_AT;
-        for (int i = 0; i < NRES; i++) if (res_mode[i] == g_settings.res_mode) ri = i;
-        float sx, sy;
-        renderer_get_scale(&sx, &sy);
-        char d[400];
-        int n = snprintf(d, sizeof d, "How sharp the 3D image is. Match display: your screen's own resolution. Dynamic: "
-                                      "as sharp as your GPU keeps at full speed. 1x-4x: the Switch's 1080p times that. "
-                                      "75%% / 50%% / 25%%: a share of the display, for slower machines.\n\nRendering at "
-                                      "%.0f x %.0f.", 1920.0 * sx, 1080.0 * sy);
-        if (g_settings.res_mode == RES_DYNAMIC)
-            snprintf(d + n, sizeof d - n, " Dynamic: %.0f%% of the display right now.", output_scale_dynamic_factor() * 100);
-        opt_hint("How sharp the game renders.");
-        if (opt_choice("Internal resolution", &ri, res, NRES, RES_MATCH_AT, d, false)) g_settings.res_mode = res_mode[ri];
-    }
-    {   // each OS's own upscaler next to bilinear (UPSCALE_SHARP: MetalFX on macOS, AMD FSR 1 on Windows)
-#ifdef __APPLE__
-        static const char *ups[] = {"Bilinear", "MetalFX"};
-        const char *ud = "How the image is scaled up to the window when it renders at a lower resolution. MetalFX: Apple's "
-                         "upscaler, sharper. Bilinear: plain and soft.";
-#else
-        static const char *ups[] = {"Bilinear", "AMD FSR 1"};
-        const char *ud = "How the image is scaled up to the window when it renders at a lower resolution. AMD FSR 1: "
-                         "edge-aware upscaling and sharpening, sharper. Bilinear: plain and soft.";
-#endif
-        int ui = g_settings.upscaler == UPSCALE_BILINEAR ? 0 : 1;
-        char udm[512];
-        if (g_settings.res_mode == RES_MATCH) {  // (renders at the window's size: nothing to scale up)
-            snprintf(udm, sizeof udm, "%s\n\nNot used at Match display: the game already renders at your display's resolution.", ud);
-            ud = udm;
-            opt_disable_next();
-            opt_hint("Not used at Match display.");
-        } else {
-            opt_hint("How a lower resolution is scaled up.");
-        }
-        if (opt_choice("Upscaler", &ui, ups, 2, 1, ud)) g_settings.upscaler = ui ? UPSCALE_SHARP : UPSCALE_BILINEAR;
-    }
-    static const char *aa[] = {"Off", "SMAA"};
-    opt_hint("Smooths jagged edges.");
-    opt_choice("Anti-aliasing", &g_settings.antialias, aa, 2, AA_OFF,
-               "Smooths jagged edges of the game image before it is scaled to the window. SMAA: finds the edges and "
-               "blends only along them, so textures stay sharp. Most useful at a lower internal resolution.");
-#if defined(__APPLE__)
-    static const char *fg[] = {"Off", "120 fps", "120 fps (replay)"};
-    int nfg = 3;
-#else
-    static const char *fg[] = {"Off", "120 fps"};
-    int nfg = 2;
-#endif
-    opt_hint("A made-up frame between real ones, for 120 Hz screens.");
-    opt_choice("Frame generation", &g_settings.frame_gen, fg, nfg, FRAMEGEN_OFF,
-               "Adds a generated frame between each pair of real frames for 120 fps on 120 Hz displays (ProMotion, "
-               "high-refresh monitors). The game itself still runs at 60. Adds a little input lag; fast motion may show "
-               "small artifacts. Replay (experimental): the game draws the in-between frame itself, with everything "
-               "where it was half a frame earlier - no artifacts from guessing, but more work for the GPU. Does "
-               "nothing on a 60 Hz display.");
-#ifndef __APPLE__  // (Vulkan's present mode, runtime/nvn/vulkan/device.c: Metal has no such choice)
-    static const char *pacing[] = {"Low latency", "V-Sync"};
-    opt_hint("Try Low latency if a busy desktop slows the game.");
-    opt_choice("Frame pacing", &g_settings.present, pacing, 2, PRESENT_DEFAULT,
-               "How finished frames reach the display. V-Sync: each frame waits for the display's next refresh, in "
-               "order - the smoothest motion, and the default on Windows, where scrolling stuttered without it. Low "
-               "latency: the newest frame is shown at each refresh, also without tearing, about a frame sooner; on "
-               "some systems V-Sync lets a busy desktop slow the whole game down, so try this if it does.");
-#endif
-    {   // the shader compile-ahead (GitHub #37): how far it is, and the switch to let it run at full speed
-        opt_section("Shaders");
-        AheadStatus a = shader_ahead_status();
-        char v[64];
-        if (a.state == 2) snprintf(v, sizeof v, "Prepared");
-        else if (a.state == 1) snprintf(v, sizeof v, "Preparing: %d so far", a.items);
-        else snprintf(v, sizeof v, "Starts with the game");
-        opt_hint("Prepared in the background, so effects don't hitch.");
-        opt_action("Shader preparation", v,
-                   "The game's shaders are prepared in the background while you play, so effects don't hitch the first "
-                   "time they appear. It takes a few minutes the first time, and again after an update; until it's "
-                   "done, the first time something appears it may hitch briefly. Once prepared, they're kept.");
-        opt_tag("Next start");
-        opt_hint("Every CPU core: sooner, but the game may stutter meanwhile.");
-        opt_toggle("Prepare at full speed", &g_settings.ahead_fast, false,
-                   "Prepares the shaders with every CPU core and without pausing for the game. It finishes much sooner "
-                   "but can make the game stutter meanwhile: turn it on, wait at the title screen until Shader "
-                   "preparation says Prepared, then turn it off if you like. From the next start.");
-    }
-    opt_section("On screen");
-    opt_hint("The frame rate in the top right corner.");
-    opt_toggle("Show FPS", &g_settings.show_fps, false, "Shows the frame rate in the top right corner.");
-    opt_hint("The app's memory use in the top right corner.");
-    opt_toggle("Show memory use", &g_settings.show_memory, false,
-               "Shows how much memory the app uses in the top right corner, once a second (on iPad and iPhone also how "
-               "much iOS still allows before it closes the app).");
-    opt_section("Sound");
-    opt_hint("The game's reverb effect.");
-    opt_toggle("Reverb", &g_settings.reverb, true, "The game's reverb effect.");
-    opt_tag("Next movie");
-    opt_hint("Sound in the game's movies.");
-    opt_toggle("Movie sound", &g_settings.movie_audio, true,
-               "Sound in the game's movies. Applies the next time a movie starts.");
-#ifdef GAME_LA_SETTINGS  // (Link's Awakening's, from the runtime this one shares: nothing in other games)
-    opt_toggle("Remove blur", &g_settings.blur_removal, false,
-               "Turns off the tilt-shift blur at the top and bottom of the screen.");
-    opt_toggle("Hide Hero Mode icon", &g_settings.hide_hero_icon, false,
-               "Hides the Hero Mode emblem in the corner of the screen while playing a Hero Mode file.");
-#endif
-    mods_advanced_rows();  // (the game's technical switches, OpenCourse World's address, the game files)
-    opt_section("About");
-    opt_hint("Please include it in bug reports.");
-    opt_action("Version", app_version(), "This program's version (and build number, in an app). Please include it "
-               "in bug reports.", false);
-    opt_end();
-}
-
 #include "../hle/stick_deadzone.h"
 #include "../hle/rumble_mix.h"
-extern "C" bool input_preview_stick(int player, int right, int32_t *x, int32_t *y);  // runtime/hle/input.c
+extern "C" bool input_preview_stick(int player, int right, int32_t *x, int32_t *y);
 
-// Controls > Sticks (#98): one of the sticks of the controller of the player picked above (controls_player, #100),
-// live, in a square of -100..100 each way. The cross is the stick itself, the dot what the game gets (the stick past
-// its dead zone), the circle the dead zone: a stick that drifts shows as a cross off the centre while nothing is
-// touched, and is cured once the circle covers it. While the stick is inside its dead zone (stick_deadzone gives the
-// game 0, 0) the dot, then at the centre, is red.
 static void stick_preview(const char *label, int right, int pct) {
     float scale = ImGui::GetFontSize() / 34, side = 160 * scale;
     int32_t x = 0, y = 0;
     bool connected = input_preview_stick(controls_player(), right, &x, &y);
     int32_t dx = x, dy = y;
     stick_deadzone(&dx, &dy, pct);
-    // (-32768 is -100 too; y is up, the screen's goes down)
     auto shown = [](int32_t raw) {
         long v = lround(raw * 100.0 / 32767);
         return (int)(v < -100 ? -100 : v > 100 ? 100 : v);
@@ -1121,7 +846,6 @@ static void stick_preview(const char *label, int right, int pct) {
     ImDrawList *dl = ImGui::GetWindowDrawList();
     ImU32 text = ImGui::GetColorU32(ImGuiCol_Text), dim = ImGui::GetColorU32(ImGuiCol_TextDisabled);
     dl->AddRect(a, b, dim);
-    // (the dead zone: lightly filled and outlined in the text's colour, so a small one shows under the cross too)
     if (pct > 0) {
         dl->AddCircleFilled(c, pct * side / 200, ImGui::GetColorU32(ImGuiCol_TextDisabled, 0.35f));
         dl->AddCircle(c, pct * side / 200, text, 0, 2 * scale);
@@ -1141,83 +865,138 @@ static void stick_preview(const char *label, int right, int pct) {
     ImGui::EndGroup();
 }
 
-static void tab_about(void) {
-    if (input_pad_order_active()) {  // Controls > Controller order: its page, in place of the tab's rows
-        header("Controller order");
+static bool ctx_has_mods(void) {
+    const GameModToggle *mods;
+    const GameModTrigger *triggers;
+    const GameModRow *mrows;
+    return game_mod_toggles(&mods) > 0 || game_mod_rows(&mrows) > 0 || game_mod_triggers(&triggers) > 0;
+}
+static void ctx_shader_status(int *state, int *items) {
+    AheadStatus a = shader_ahead_status();
+    *state = a.state;
+    *items = a.items;
+}
+static void ctx_request_tab(int id) { g_tab_request = id; }
+static void ctx_request_fullscreen(void) { g_want_fullscreen_apply.store(true); }
+
+extern "C" void menu_draw_custom_widget(OptWidgetId widget, const OptContext *ctx) {
+    switch (widget) {
+    case OPT_WIDGET_CONTROLS_ORDER:
+        if (!opt_is_ingame_style()) header("Controller order");
         controls_order_draw(g_font_big);
-        return;
+        break;
+    case OPT_WIDGET_CONTROLS_BINDINGS:
+        controls_bindings_draw(ctx ? ctx->scale : ImGui::GetFontSize() / 34);
+        break;
+    case OPT_WIDGET_STICK_PREVIEW: {
+        float s = ctx ? ctx->scale : ImGui::GetFontSize() / 34;
+        stick_preview("Left stick", 0, g_settings.stick_deadzone_l);
+        ImGui::SameLine(0, 48 * s);
+        stick_preview("Right stick", 1, g_settings.stick_deadzone_r);
+        break;
     }
-    opt_section("Buttons");
-    {
-        static const char *const fam[] = {"Nintendo", "Xbox", "PlayStation"};
-        char autol[64];
-        snprintf(autol, sizeof autol, "Auto (%s)", fam[input_pad_family() % 3]);
-        const char *names[] = {autol, "Nintendo", "Xbox", "PlayStation"};
-        opt_hint("Which button pictures the game shows.");
-        if (opt_choice("Button icons", &g_settings.prompts, names, 4, PROMPTS_AUTO,
-                       "The button pictures in the game's own prompts. Auto: the kind of the controller you use."))
-            settings_save();
+    case OPT_WIDGET_ONLINE_SERVICE:
+        online_service_widget();
+        break;
+    case OPT_WIDGET_COURSE_SOURCE:
+        course_source_rows();
+        break;
+    case OPT_WIDGET_COURSE_PACK:
+        course_pack_rows(false);
+        break;
+    case OPT_WIDGET_LAUNCHER_UPDATES:
+        launcher_update_rows();
+        break;
+    case OPT_WIDGET_LAUNCHER_FILES:
+        if (launcher_has_settings()) launcher_files_rows();
+        break;
+    case OPT_WIDGET_MODS_BROWSER:
+        mods_page();
+        break;
+    case OPT_WIDGET_MODS_ADVANCED:
+        mods_advanced_rows();
+        break;
+    default:
+        break;
     }
-    opt_hint("Keyboard and touch are player 1; controllers player 2 on.");
-    if (opt_toggle("Controllers start at player 2", &g_settings.pads_from_p2, false,
-                   "The keyboard and the on-screen controls are player 1, and every controller is the next player "
-                   "(player 2, 3, 4), for local multiplayer with a keyboard and one controller. Off: the first "
-                   "controller is player 1's too.")) {
-        settings_save();
-        input_pads_reassign();
-    }
-    opt_hint("In menus, the bottom button confirms (the Xbox habit).");
-    if (opt_toggle("A and B swapped in menus", &g_settings.menu_ab_swap, false,
-                   "In the game's menus and this one, a controller's A and B trade places from where they are bound: "
-                   "with the default bindings the bottom button confirms and the right one goes back (the Xbox "
-                   "habit). While playing a course they stay as set below. The title screen counts as a menu, and so "
-                   "does the Course Maker while editing.")) {
-        settings_save();
-    }
-    controls_bindings_draw(ImGui::GetFontSize() / 34);
-    opt_section("Sticks");
-    opt_hint("Raise it if the stick drifts.");
-    if (opt_int("Left stick dead zone", &g_settings.stick_deadzone_l, 0, 30, 1, 0, "%d%%",
-                "Ignores small left stick movement, on every controller. Raise it if the stick drifts.", "Off")) {
-        settings_save();
-    }
-    opt_hint("Raise it if the stick drifts.");
-    if (opt_int("Right stick dead zone", &g_settings.stick_deadzone_r, 0, 30, 1, 0, "%d%%",
-                "Ignores small right stick movement, on every controller. Raise it if the stick drifts.", "Off")) {
-        settings_save();
-    }
-    stick_preview("Left stick", 0, g_settings.stick_deadzone_l);
-    ImGui::SameLine(0, 48 * (ImGui::GetFontSize() / 34));
-    stick_preview("Right stick", 1, g_settings.stick_deadzone_r);
-    hint("Cross: the stick. Dot: what the game gets. Circle: the dead zone.");
-    opt_section("Rumble");
-    opt_hint("The controller vibrates when the game does.");
-    if (opt_toggle("Rumble", &g_settings.rumble, true,
-                   "The game's vibration (a Switch controller's HD rumble) on your controllers' motors, for every "
-                   "player. Controllers without rumble, the keyboard and touch don't vibrate.")) {
-        settings_save();
-    }
-    {
-        static const char *const names[RUMBLE_STRENGTHS] = {"Low", "Medium", "High"};
-        if (!g_settings.rumble) opt_disable_next();
-        opt_hint("How strongly the controllers vibrate.");
-        if (opt_choice("Rumble strength", &g_settings.rumble_strength, names, RUMBLE_STRENGTHS, 1,
-                       "How strongly the controllers vibrate. Low suits a controller with strong motors.", false))
-            settings_save();
-    }
-    opt_section("This menu");
-#ifdef MENU_MOBILE
-    hint("Open or close it: the menu button at the top right, a controller's Home button, or Minus + Plus together. "
-         "Switch tabs: L / R.");
-#else
-    hint("Open or close it: F1 or Esc, a controller's Home / Xbox / PlayStation button, or Back + Start. Switch tabs: "
-         "L / R (Q / E). Back: B (Esc). Full screen: F11 or Alt+Enter.");
-#endif
 }
 
+static void ov_section(const char *t, void *) { opt_section(t); }
+static void ov_hint(const char *h, void *) { opt_hint(h); }
+static void ov_tag(const char *t, void *) { opt_tag(t); }
+static void ov_indent(int s, void *) { opt_indent(s); }
+static void ov_disable(void *) { opt_disable_next(); }
+static bool ov_toggle(const char *l, bool *v, bool d, const char *desc, void *) { return opt_toggle(l, v, d, desc); }
+static bool ov_choice(const char *l, int *v, const char *const *n, int c, int d, const char *desc, bool w, void *) {
+    return opt_choice(l, v, n, c, d, desc, w);
+}
+static bool ov_slider(const char *l, float *v, float lo, float hi, float st, float d, const char *fmt, const char *desc, void *) {
+    return opt_slider(l, v, lo, hi, st, d, fmt, desc);
+}
+static bool ov_int(const char *l, int *v, int lo, int hi, int st, int d, const char *fmt, const char *desc, const char *ln, void *) {
+    return opt_int(l, v, lo, hi, st, d, fmt, desc, ln);
+}
+static bool ov_btn(const char *l, const char *desc, void *) { return opt_button(l, desc); }
+static bool ov_act(const char *l, const char *v, const char *desc, bool up, void *) { return opt_action(l, v, desc, up); }
+static bool ov_txt(const char *l, char *b, size_t c, const char *p, const char *desc, void *) { return opt_text(l, b, c, p, desc); }
+static void ov_note(const char *t, void *) { hint(t); }
+static void ov_widget(OptWidgetId w, const OptContext *ctx, void *) { menu_draw_custom_widget(w, ctx); }
+
+extern "C" const OptPresenter *menu_overlay_presenter(void) {
+    static const OptPresenter p = {
+        .section = ov_section, .hint = ov_hint, .tag = ov_tag, .indent = ov_indent, .disable_next = ov_disable,
+        .toggle = ov_toggle, .choice = ov_choice, .slider = ov_slider, .int_row = ov_int,
+        .button = ov_btn, .action = ov_act, .text = ov_txt, .hint_note = ov_note, .custom_widget = ov_widget,
+    };
+    return &p;
+}
+
+extern "C" void menu_build_opt_context(OptContext *ctx, OptSurface surface, bool in_game, float scale,
+                                       void (*request_tab)(int)) {
+    memset(ctx, 0, sizeof *ctx);
+    ctx->in_game = in_game;
+    ctx->desktop = desktop();
+    ctx->touch = g_touch_ui;
+    ctx->surface = surface;
+    ctx->scale = scale;
+    ctx->request_tab = request_tab ? request_tab : ctx_request_tab;
+    ctx->request_close = options_close_active;
+    ctx->request_reboot = rt_request_reboot;
+    ctx->request_fullscreen_apply = ctx_request_fullscreen;
+    ctx->notify_pads_reassign = input_pads_reassign;
+    ctx->render_scale = renderer_get_scale;
+    ctx->dynamic_scale_factor = output_scale_dynamic_factor;
+    ctx->pad_family = input_pad_family;
+    ctx->native_view_supported = game_native_view_supported;
+    ctx->app_version = app_version;
+    ctx->shader_ahead_status = ctx_shader_status;
+    ctx->launcher_has_settings = launcher_has_settings;
+    ctx->online_rows_available = online_rows_available;
+    ctx->has_mods = ctx_has_mods;
+    ctx->pad_order_active = input_pad_order_active;
+}
+
+static void render_tab_overlay(OptTabId tab, const char *child_id, bool wrap_opt_rows) {
+    OptContext ctx;
+    float s = ImGui::GetFontSize() / 34;
+    menu_build_opt_context(&ctx, OPT_SURFACE_OVERLAY, true, s, ctx_request_tab);
+    opt_set_ingame_style(false);
+    if (wrap_opt_rows) opt_begin(child_id, s);
+    else opt_set_scale(s);
+    options_render_tab(tab, &ctx, menu_overlay_presenter(), NULL);
+    if (wrap_opt_rows) opt_end();
+}
+
+static void tab_game(void) { render_tab_overlay(OPT_TAB_GAME, "##game", true); }
+static void tab_screen(void) { render_tab_overlay(OPT_TAB_SCREEN, "##screen", true); }
+static void tab_mods(void) { render_tab_overlay(OPT_TAB_MODS, "##mods", true); }
+static void tab_online(void) { render_tab_overlay(OPT_TAB_ONLINE, "##online", true); }
+static void tab_advanced(void) { render_tab_overlay(OPT_TAB_ADVANCED, "##advanced", true); }
+static void tab_about(void) { render_tab_overlay(OPT_TAB_CONTROLS, "##controls", false); }
 
 // Reboot (runtime/main.c): the game is gone - menu and name dialog close; the ImGui context stays.
 RT_ON_RESET(menu_reset) {
+    options_clear_restart_needed();
     set_open(false);
     g_kbd = 0;
     osk_cancel();
@@ -1326,11 +1105,10 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), float
     Tab tabs[12];
     int ntabs = 0;
     if (prelaunch) tabs[ntabs++] = {"Prelaunch", "Prelaunch", -1, true};
-    const GameModToggle *mods;
-    const GameModTrigger *triggers;
-    const GameModRow *mrows;
-    bool have_mods = game_mod_toggles(&mods) > 0 || game_mod_rows(&mrows) > 0 || game_mod_triggers(&triggers) > 0;
-    bool have_online = online_rows_available() || launcher_has_settings();
+    OptContext tab_ctx;
+    menu_build_opt_context(&tab_ctx, prelaunch ? OPT_SURFACE_LAUNCHER : OPT_SURFACE_OVERLAY, in_game, scale, ctx_request_tab);
+    bool have_mods = options_tab_visible(OPT_TAB_MODS, &tab_ctx);
+    bool have_online = options_tab_visible(OPT_TAB_ONLINE, &tab_ctx);
     tabs[ntabs++] = {"Game", "Game", 5, true};
     tabs[ntabs++] = {"Screen & Sound", "Screen", 0, true};
     tabs[ntabs++] = {"Controls", "Controls", 8, true};

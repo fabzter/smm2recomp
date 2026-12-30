@@ -130,6 +130,12 @@ WEAK const uint8_t *game_overlay_image(int *w, int *h, int *full, uint64_t *seq)
 }
 WEAK bool game_overlay_captured(void) { return false; }
 WEAK uint64_t game_input_mask(void) { return ~0ull; }
+WEAK void game_ui_sfx(int sfx) { (void)sfx; }
+WEAK void game_ingame_option_btn_state(bool *visible, float *alpha, bool *ok_focused) {
+    if (visible) *visible = false;
+    if (alpha) *alpha = 0.0f;
+    if (ok_focused) *ok_focused = false;
+}
 // the game's mixed audio (interleaved stereo float) just before it is played: a host screen's sounds go in here
 WEAK void game_audio_mix(float *stereo, int n, int rate) { (void)stereo, (void)n, (void)rate; }  // (the player's buttons a host screen keeps from the game)
 

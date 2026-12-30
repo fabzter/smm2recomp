@@ -20,6 +20,7 @@
 #define WEAK __attribute__((weak))
 WEAK void options_close_active(void) {}
 WEAK bool ingame_options_is_open(void) { return false; }
+WEAK void ingame_options_close(void) {}
 
 // ---- session restart tracking
 static pthread_mutex_t g_restart_lock = PTHREAD_MUTEX_INITIALIZER;

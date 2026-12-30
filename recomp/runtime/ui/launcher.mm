@@ -712,7 +712,7 @@ extern "C" const char *launcher_update_tag(void) {
 // The overlay menu's app rows (desktop): the update check on the Online tab, the game files on the Advanced tab
 // (runtime/ui/mods_page.mm). true: drawn.
 extern "C" void rt_request_reboot(int kind);
-extern "C" void menu_toggle(void);
+extern "C" void options_close_active(void);
 extern "C" bool launcher_has_settings(void) { return true; }
 extern "C" bool launcher_update_rows(void) {
     static bool loaded;
@@ -739,7 +739,7 @@ extern "C" bool launcher_files_rows(void) {
     opt_hint("Back to the setup screen: game files, keys, firmware, SMM1 dump.");
     if (opt_action("Game files", "Set up...", "Back to the setup screen: choose other game files, keys, firmware or "
                    "the SMM1 dump. Progress since your last save is lost."))
-        rt_request_reboot(2 /* RT_REBOOT_TITLE */), menu_toggle();
+        rt_request_reboot(2 /* RT_REBOOT_TITLE */), options_close_active();
     return true;
 }
 extern "C" bool launcher_settings_rows(void) { return launcher_update_rows() && launcher_files_rows(); }

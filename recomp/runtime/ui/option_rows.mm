@@ -13,12 +13,30 @@
 #include "imgui_internal.h"  // (SetKeyOwner, NavCursorVisible)
 
 #include "option_rows.h"
+#include "options_registry.h"
 #include <string.h>
 extern "C" const char *menu_clipboard(void);  // (menu.mm: the system clipboard's text)
+extern "C" void game_ui_sfx(int sfx);         // runtime/game_hooks.c
 #include "osk.h"
 #include "theme_draw.h"
 
 static float g_scale = 1;
+static bool g_ingame_style = false;
+void opt_set_scale(float scale) { g_scale = scale; }
+void opt_set_ingame_style(bool on) { g_ingame_style = on; }
+bool opt_is_ingame_style(void) { return g_ingame_style; }
+
+enum {
+    OPT_SFX_NONE = 0,
+    OPT_SFX_OPEN = 1,
+    OPT_SFX_CLOSE = 2,
+    OPT_SFX_MOVE = 3,
+    OPT_SFX_CONFIRM = 4,
+    OPT_SFX_TOGGLE = 5,
+    OPT_SFX_TAB = 6,
+    OPT_SFX_BACK = 7,
+    OPT_SFX_DENY = 8,
+};
 
 // the menu theme's accent / caption colours (runtime/ui/menu.mm)
 extern "C" uint32_t menu_accent(int a);
@@ -86,6 +104,19 @@ void opt_section(const char *title) {
     for (char &c : t) c = (char)toupper((unsigned char)c);
     if (ImGui::GetCursorPosY() > ImGui::GetStyle().WindowPadding.y + 1) ImGui::Dummy(ImVec2(0, 10 * g_scale));
     if (t.empty()) return;
+    if (g_ingame_style) {
+        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(122, 92, 50, 255));
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextUnformatted(t.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+        ImVec2 r0 = ImGui::GetItemRectMin(), r1 = ImGui::GetItemRectMax();
+        float x1 = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+        ImGui::GetWindowDrawList()->AddLine(ImVec2(r0.x, r1.y + 3 * g_scale), ImVec2(x1, r1.y + 3 * g_scale),
+                                            IM_COL32(228, 200, 112, 200), fmaxf(1.5f, 1.5f * g_scale));
+        ImGui::Dummy(ImVec2(0, 4 * g_scale));
+        return;
+    }
     ImGui::PushStyleColor(ImGuiCol_Text, menu_muted());
     ImGui::PushTextWrapPos(0);
     ImGui::TextUnformatted(t.c_str());
@@ -192,7 +223,10 @@ static int row(const RowIn &in) {
         ImGui::SetScrollHereY(0);
     }
     bool hov = ImGui::IsItemHovered(), foc = ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible;
-    if (foc && !foc_prev && more) ImGui::SetScrollHereY(0.35f);  // (its description, opening below it, stays in view)
+    if (foc && !foc_prev) {
+        if (g_ingame_style) game_ui_sfx(OPT_SFX_MOVE);
+        if (more) ImGui::SetScrollHereY(0.35f);  // (its description, opening below it, stays in view)
+    }
 
     // ---- the control's place
     float right = p.x + w - pad;
@@ -214,6 +248,7 @@ static int row(const RowIn &in) {
                      (in.kind == K_VALUE && !more);
         if (!from_pointer || whole || on_control) {
             if (!off) step = STEP_ACTIVATE;
+            else if (g_ingame_style) game_ui_sfx(OPT_SFX_DENY);
             if (from_pointer && on_control && segs && !off) {  // which segment
                 float x = c0.x;
                 step = 0;
@@ -227,17 +262,22 @@ static int row(const RowIn &in) {
             }
             if (in.kind == K_VALUE && from_pointer && more) g_help_id = g_help_id == id ? 0 : id;
         } else if (more) {
+            if (g_ingame_style) game_ui_sfx(OPT_SFX_MOVE);
             g_help_id = g_help_id == id ? 0 : id;  // the text: its description opens / closes
         }
     }
     g_held = false;
-    if (foc && !off) {
-        if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft) || ImGui::IsKeyPressed(ImGuiKey_GamepadLStickLeft) ||
-            ImGui::IsKeyPressed(ImGuiKey_LeftArrow))
-            step = -1;
-        if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight) || ImGui::IsKeyPressed(ImGuiKey_GamepadLStickRight) ||
-            ImGui::IsKeyPressed(ImGuiKey_RightArrow))
-            step = 1;
+    if (foc) {
+        bool left = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft) || ImGui::IsKeyPressed(ImGuiKey_GamepadLStickLeft) ||
+                    ImGui::IsKeyPressed(ImGuiKey_LeftArrow);
+        bool right = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight) || ImGui::IsKeyPressed(ImGuiKey_GamepadLStickRight) ||
+                     ImGui::IsKeyPressed(ImGuiKey_RightArrow);
+        if (!off) {
+            if (left) step = -1;
+            if (right) step = 1;
+        } else if (g_ingame_style && (left || right)) {
+            game_ui_sfx(OPT_SFX_DENY);
+        }
         for (ImGuiKey k : {ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadLStickLeft,
                            ImGuiKey_GamepadLStickRight, ImGuiKey_LeftArrow, ImGuiKey_RightArrow})
             if (ImGui::GetKeyData(k)->DownDuration > 1.0f) g_held = true;
@@ -248,8 +288,119 @@ static int row(const RowIn &in) {
 
     // ---- draw
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    float r = menu_row_round() * g_scale;
+    float r = (g_ingame_style ? 12.0f : menu_row_round()) * g_scale;
     const bool lit = (hov || foc) && !off;
+    if (g_ingame_style) {
+        ImU32 smm_fill = off ? IM_COL32(242, 234, 208, 220)
+                             : (hov || foc ? IM_COL32(255, 255, 255, 255) : IM_COL32(255, 251, 235, 245));
+        ImU32 smm_edge = (hov || foc) ? (off ? IM_COL32(196, 178, 128, 255) : IM_COL32(255, 153, 0, 255))
+                                      : IM_COL32(226, 208, 150, 255);
+        float smm_bw = (hov || foc ? 2.5f : 1.5f) * g_scale;
+        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), smm_fill, r);
+        dl->AddRect(p, ImVec2(p.x + w, p.y + h), smm_edge, r, 0, smm_bw);
+        if (lit) {
+            float ind_w = 5.0f * g_scale;
+            dl->AddRectFilled(ImVec2(p.x + 4 * g_scale, p.y + 6 * g_scale),
+                              ImVec2(p.x + 4 * g_scale + ind_w, p.y + h - 6 * g_scale),
+                              IM_COL32(255, 153, 0, 255), ind_w * 0.5f);
+        }
+        const ImU32 dim = IM_COL32(168, 152, 118, 255);
+        ImU32 label_col = off ? dim : IM_COL32(74, 44, 10, 255);
+        ImU32 val_col = off ? dim : in.changed ? IM_COL32(204, 48, 0, 255) : IM_COL32(105, 68, 22, 255);
+        ImU32 hint_col = off ? dim : IM_COL32(138, 108, 62, 255);
+        float lx = p.x + pad + (lit ? 6 * g_scale : 0), ly = y0 + (stack ? 0 : (top - ls.y) * 0.5f);
+        text(dl, fs, ImVec2(lx, ly), label_col, in.label, lw - (lit ? 6 * g_scale : 0));
+
+        switch (in.kind) {
+        case K_SWITCH: {
+            float sw = cw, sh = ch, x = right - sw, y = cy - sh * 0.5f, rad = sh * 0.5f;
+            ImU32 track = off ? IM_COL32(206, 198, 178, 255)
+                              : in.on ? IM_COL32(38, 184, 70, 255) : IM_COL32(190, 182, 158, 255);
+            float k = in.on ? 1.0f : 0.0f, kr = rad - fs * 0.14f, kx = x + rad + k * (sw - 2 * rad);
+            dl->AddRectFilled(ImVec2(x, y), ImVec2(x + sw, y + sh), track, rad);
+            dl->AddCircleFilled(ImVec2(kx, cy), kr, off ? IM_COL32(235, 230, 215, 255) : IM_COL32(255, 255, 255, 255));
+            break;
+        }
+        case K_RADIO: {
+            float rr = fs * 0.32f, x = right - rr, y = cy;
+            ImU32 col = off ? dim : in.on ? IM_COL32(230, 0, 18, 255) : IM_COL32(140, 108, 62, 255);
+            dl->AddCircle(ImVec2(x, y), rr, col, 0, 2.0f * g_scale);
+            if (in.on) dl->AddCircleFilled(ImVec2(x, y), rr * 0.55f, col);
+            break;
+        }
+        case K_BUTTON: {
+            float s = fs * 0.22f, x = right - s, y = cy;
+            ImU32 col = off ? dim : lit ? IM_COL32(230, 0, 18, 255) : IM_COL32(150, 118, 68, 255);
+            dl->AddLine(ImVec2(x - s, y - s * 1.6f), ImVec2(x + s * 0.4f, y), col, fmaxf(2.0f, fs * 0.09f));
+            dl->AddLine(ImVec2(x + s * 0.4f, y), ImVec2(x - s, y + s * 1.6f), col, fmaxf(2.0f, fs * 0.09f));
+            break;
+        }
+        case K_VALUE: case K_TEXT:
+            if (*v) {
+                float wrapw = stack ? inner : 0;
+                ImVec2 s = text_size(fs, v, wrapw);
+                float x = stack ? p.x + pad : right - s.x;
+                text(dl, fs, ImVec2(x, cy - s.y * 0.5f), in.dim_value ? hint_col : val_col, v, wrapw);
+            }
+            break;
+        case K_CHOICE:
+            if (segs) {
+                float x = c0.x, y = c0.y, sh = ch;
+                dl->AddRectFilled(ImVec2(x, y), ImVec2(x + cw, y + sh), IM_COL32(238, 224, 178, 255), sh * 0.5f);
+                for (int i = 0; i < in.n; i++) {
+                    bool sel = i == in.cur;
+                    if (sel) {
+                        ImU32 sf = off ? IM_COL32(180, 170, 145, 255) : IM_COL32(230, 0, 18, 255);
+                        dl->AddRectFilled(ImVec2(x + 2, y + 2), ImVec2(x + seg_w[i] - 2, y + sh - 2), sf, (sh - 4) * 0.5f);
+                    }
+                    ImVec2 ts = text_size(hs, in.names[i], 0);
+                    ImU32 tc = sel ? IM_COL32(255, 255, 255, 255) : off ? dim : IM_COL32(84, 52, 16, 255);
+                    text(dl, hs, ImVec2(x + (seg_w[i] - ts.x) * 0.5f, y + (sh - ts.y) * 0.5f), tc, in.names[i], 0);
+                    x += seg_w[i];
+                }
+            } else {
+                float lx0 = c0.x, rx = c1.x - aw;
+                ImU32 ac = off ? dim : lit ? IM_COL32(230, 0, 18, 255) : IM_COL32(180, 128, 32, 255);
+                dl->AddTriangleFilled(ImVec2(lx0, cy), ImVec2(lx0 + aw, cy - aw * 0.75f), ImVec2(lx0 + aw, cy + aw * 0.75f), ac);
+                dl->AddTriangleFilled(ImVec2(rx + aw, cy), ImVec2(rx, cy - aw * 0.75f), ImVec2(rx, cy + aw * 0.75f), ac);
+                float room = cw - 2 * (aw + gap);
+                ImVec2 s = text_size(fs, v, room + 1);
+                text(dl, fs, ImVec2(lx0 + aw + gap + (room - s.x) * 0.5f, cy - s.y * 0.5f), val_col, v, room + 1);
+            }
+            break;
+        }
+        float y = y0 + top + (stack ? fs * 0.25f + ch : 0);
+        if (hint_h > 0) {
+            y += fs * 0.15f;
+            float x = p.x + pad + (lit ? 6 * g_scale : 0);
+            if (!tag.empty()) {
+                float ts = hs * 0.9f;
+                ImVec2 t = text_size(ts, tag.c_str(), 0);
+                float th = hs * 1.05f, ty = y + (hs - th) * 0.5f + hs * 0.08f;
+                ImU32 tbg = off ? dim : !strcmp(tag.c_str(), "Restart") ? IM_COL32(230, 0, 18, 255) : IM_COL32(232, 120, 0, 255);
+                dl->AddRectFilled(ImVec2(x, ty), ImVec2(x + t.x + hs * 0.5f, ty + th), tbg, th * 0.35f);
+                text(dl, ts, ImVec2(x + hs * 0.25f, ty + (th - t.y) * 0.5f), IM_COL32(255, 255, 255, 255), tag.c_str(), 0);
+                x += tag_w;
+            }
+            text(dl, hs, ImVec2(x, y), hint_col, hint_line.c_str(), inner - tag_w - (lit ? 6 * g_scale : 0));
+            y += hint_h;
+        }
+        if (help) {
+            y += fs * 0.35f;
+            float bx = p.x + pad, bw_help = inner;
+            dl->AddRectFilled(ImVec2(bx - 4 * g_scale, y - 3 * g_scale),
+                              ImVec2(bx + bw_help + 4 * g_scale, y + help_h + 3 * g_scale),
+                              IM_COL32(250, 238, 195, 220), 6 * g_scale);
+            text(dl, hs, ImVec2(bx, y), IM_COL32(84, 52, 16, 255), in.desc, inner);
+        }
+        ImGui::PopID();
+        if (step && !off) {
+            if (in.kind == K_SWITCH) game_ui_sfx(OPT_SFX_TOGGLE);
+            else if (in.kind == K_BUTTON || in.kind == K_RADIO || in.kind == K_VALUE || in.kind == K_TEXT) game_ui_sfx(OPT_SFX_CONFIRM);
+            else if (in.kind == K_CHOICE) game_ui_sfx(OPT_SFX_CONFIRM);
+        }
+        return step;
+    }
     ImU32 fill = hov || foc ? IM_COL32(255, 255, 255, 22) : IM_COL32(0, 0, 0, 40);
     ImU32 edge = hov || foc ? (off ? menu_accent(120) : kGold) : IM_COL32(255, 255, 255, off ? 18 : 38);
     float bw = (hov || foc ? 2.0f * menu_row_border() : menu_row_border()) * (menu_row_border() > 1 ? g_scale : 1);
@@ -381,12 +532,20 @@ static int row(const RowIn &in) {
     return step;
 }
 
+static int row_with_tag(const RowIn &in, std::string *out_tag, std::string *out_label) {
+    *out_tag = g_next_tag;
+    *out_label = in.label ? in.label : "";
+    return row(in);
+}
+
 // ---------------------------------------------------------------- the row kinds
 bool opt_toggle(const char *label, bool *v, bool def, const char *desc) {
     RowIn in = {label, "", *v != def, desc, K_SWITCH, *v};
-    int s = row(in);
+    std::string rtag, rlbl;
+    int s = row_with_tag(in, &rtag, &rlbl);
     if (!s || ((s == -1 && !*v) || (s == 1 && *v))) return false;  // (left: off, right: on; A / tap flips)
     *v = !*v;
+    if (rtag == "Restart") options_mark_restart_needed(rlbl.c_str());
     return true;
 }
 
@@ -394,7 +553,8 @@ bool opt_choice(const char *label, int *v, const char *const *names, int n, int 
     // (*v < 0: none of them yet - no segment lit, "Choose..." between the arrows; a step picks the first / last)
     int cur = *v >= 0 && *v < n ? *v : *v < 0 ? -1 : 0;
     RowIn in = {label, cur >= 0 ? names[cur] : "Choose...", cur != def, desc, K_CHOICE, false, names, n, cur};
-    int step = row(in);
+    std::string rtag, rlbl;
+    int step = row_with_tag(in, &rtag, &rlbl);
     if (!step) return false;
     int nv;
     if (step >= STEP_SEGMENT) nv = step - STEP_SEGMENT;
@@ -405,6 +565,7 @@ bool opt_choice(const char *label, int *v, const char *const *names, int n, int 
     }
     if (nv == cur) return false;
     *v = nv;
+    if (rtag == "Restart") options_mark_restart_needed(rlbl.c_str());
     return true;
 }
 
@@ -412,11 +573,13 @@ bool opt_slider(const char *label, float *v, float lo, float hi, float step, flo
     char buf[32];
     snprintf(buf, sizeof buf, fmt, *v);
     RowIn in = {label, buf, fabsf(*v - def) > step * 0.01f, desc, K_CHOICE};
-    int s = row(in);
+    std::string rtag, rlbl;
+    int s = row_with_tag(in, &rtag, &rlbl);
     if (!s || s >= STEP_SEGMENT) return false;
     float eps = step * 0.01f, n = roundf(*v / step) * step + (s == 2 ? step : s * step);
     if (s == 2 && n > hi + eps) n = lo;  // (A / click past the top wraps to the bottom; left / right stop at the ends)
     *v = n < lo ? lo : n > hi ? hi : n;
+    if (rtag == "Restart") options_mark_restart_needed(rlbl.c_str());
     return true;
 }
 
@@ -426,7 +589,8 @@ bool opt_int(const char *label, int *v, int lo, int hi, int step, int def, const
     if (lo_name && *v == lo) snprintf(buf, sizeof buf, "%s", lo_name);
     else snprintf(buf, sizeof buf, fmt, *v);
     RowIn in = {label, buf, *v != def, desc, K_CHOICE};
-    int s = row(in);
+    std::string rtag, rlbl;
+    int s = row_with_tag(in, &rtag, &rlbl);
     if (!s || s >= STEP_SEGMENT) return false;
     int d = s == 2 ? step : s * step * (g_held && hi - lo > 40 * step ? 10 : 1);
     int n = *v + d;
@@ -434,6 +598,7 @@ bool opt_int(const char *label, int *v, int lo, int hi, int step, int def, const
     n = n < lo ? lo : n > hi ? hi : n;
     if (n == *v) return false;
     *v = n;
+    if (rtag == "Restart") options_mark_restart_needed(rlbl.c_str());
     return true;
 }
 
@@ -492,7 +657,7 @@ bool opt_text(const char *label, char *buf, size_t cap, const char *hint, const 
         done = true;
     }
     if (desc && *desc) {
-        ImGui::PushStyleColor(ImGuiCol_Text, menu_muted());
+        ImGui::PushStyleColor(ImGuiCol_Text, g_ingame_style ? IM_COL32(122, 92, 50, 255) : menu_muted());
         ImGui::PushTextWrapPos(0);
         ImGui::TextUnformatted(desc);
         ImGui::PopTextWrapPos();

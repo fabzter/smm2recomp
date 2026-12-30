@@ -15,6 +15,10 @@
 #include <stddef.h>
 
 void opt_begin(const char *id, float scale);
+void opt_set_scale(float scale);
+// Toggle SMM2 native cream/yellow/red row styling and UI SFX emission (false = F1 Default/NES theme).
+void opt_set_ingame_style(bool on);
+bool opt_is_ingame_style(void);
 // (runtime/ui/menu.mm) right after a scrolling page's BeginChild: iOS's rubber band and momentum for it on a touch screen
 void menu_scroll_child(void);
 void opt_section(const char *title);

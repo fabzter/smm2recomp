@@ -14,6 +14,8 @@ extern "C" {
 #include "../input_bind.h"
 #include "../settings.h"
 #include "menu.h"
+#include "options_registry.h"
+bool ingame_options_is_open(void);
 }
 
 static void cell(int dev, int player, int slot, int fam, int cap_dev, int cap_player, int cap_slot, int ms_left) {
@@ -51,7 +53,7 @@ extern "C" void controls_bindings_draw(float scale) {
     bind_capture_active(&cd, &cp, &cs, &ms);
     if (cd == BIND_DEV_PAD && cp != player) player = cp;  // (a capture started by a test hook)
     // (the in-game menu's alone: on the start screen no controller is a player's yet, and nothing would take L + R)
-    if (menu_is_open() && ImGui::Button("Controller order")) {
+    if ((menu_is_open() || ingame_options_is_open()) && ImGui::Button("Controller order")) {
         bind_capture_cancel();
         input_pad_order_request(PAD_ORDER_OPEN);
     }

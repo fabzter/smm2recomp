@@ -42,7 +42,7 @@ extern "C" bool launcher_settings_rows(void);
 extern "C" bool online_rows_available(void);
 extern "C" void online_rows(void);
 extern "C" void rt_request_reboot(int kind);
-void menu_close(void);  // (menu.mm)
+extern "C" void options_close_active(void);
 
 // A game's settings that are not switches (runtime/game_rows.h): the Online page draws them under the backend
 // choice, since that is what they configure (OpenCourse World's domain and token, games/smm2/mods/ocw.c).
@@ -205,7 +205,7 @@ static void apply_row(void) {
     if (opt_button("Restart the game to apply",
                    "The changed mods load when the game starts again. This goes back to the start screen: progress "
                    "since your last save is lost."))
-        rt_request_reboot(2), menu_close();
+        rt_request_reboot(2), options_close_active();
 }
 static void page_mod(int i) {
     UserMod m;
@@ -560,7 +560,7 @@ static int service_rows(int service, bool advanced, GameModRow *out, int room) {
 
 // 100 Mario's course source (runtime/game_rows.h GameCourseSource; owner 2026-12-21: opt in, SMM2 courses by default):
 // on the Online tab above the offline pack, since it is where 100 Mario's courses come from.
-static void course_source_rows(void) {
+void course_source_rows(void) {
     GameCourseSource c;
     if (!game_course_source(&c) || c.nchoices <= 0) return;
     opt_section("100 Mario courses (experimental)");
@@ -572,7 +572,7 @@ static void course_source_rows(void) {
     if (c.status && c.status[0]) opt_action(c.status, "", c.status_desc ? c.status_desc : "", false);
 }
 
-void online_page(void) {
+void online_service_widget(void) {
     GameOnlineSetup s;
     if (game_online_setup(&s) && s.nservices > 0) {
         opt_section("Online service");
@@ -611,11 +611,15 @@ void online_page(void) {
             if (opt_action("Restart the game now", "Restart",
                            "The online service you chose takes effect when the game starts again. Progress since your "
                            "last save is lost."))
-                rt_request_reboot(1 /* RT_REBOOT_GAME */), menu_close();
+                rt_request_reboot(1 /* RT_REBOOT_GAME */), options_close_active();
         }
     } else if (online_rows_available()) {
         online_rows();  // (a game without the service page: the backend row alone)
     }
+}
+
+void online_page(void) {
+    online_service_widget();
     course_source_rows();
     course_pack_rows(false);
     launcher_update_rows();

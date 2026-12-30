@@ -23,7 +23,7 @@ extern "C" bool online_rows_available(void) { return true; }
 // every 20 s
 extern "C" void menu_notice(const char *text, double seconds);
 extern "C" void rt_request_reboot(int kind);
-extern "C" void menu_toggle(void);
+extern "C" void options_close_active(void);
 extern "C" void rt_log(const char *fmt, ...);
 #define LOG_NOTICE(t) rt_log("[online] notice: %s\n", t)
 extern "C" void online_offline_notice(void) {
@@ -72,6 +72,6 @@ extern "C" void online_rows(void) {
         if (opt_action("Restart the game now", "Restart",
                        "The online backend you chose takes effect when the game starts again. Progress since your "
                        "last save is lost."))
-            rt_request_reboot(1 /* RT_REBOOT_GAME */), menu_toggle();
+            rt_request_reboot(1 /* RT_REBOOT_GAME */), options_close_active();
     }
 }
