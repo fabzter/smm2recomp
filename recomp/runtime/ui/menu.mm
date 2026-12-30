@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "imgui.h"
+#include "ingame_options.h"
 #include "option_rows.h"
 #include "options_registry.h"
 #include "theme_draw.h"
@@ -194,9 +195,10 @@ static std::atomic<bool> g_last_pad{false};
 static char g_kbd_text[400];  // (a comment: 75 characters of up to 4 bytes)
 static char g_kbd_title[200];  // the game's header or guide text, if it gives one
 static int g_kbd_max = 8;
-static bool capturing() { return g_open.load() || g_kbd.load() == 1; }
+static bool capturing() { return g_open.load() || g_kbd.load() == 1 || ingame_options_capturing(); }
 // The on-screen controller's menu button (runtime/ui/touchpad.mm)
 extern "C" void menu_toggle(void) { set_open(!g_open.load()); }
+extern "C" void ingame_options_set_density(float pixel_density);
 
 // A notice over the game for a few seconds (bottom centre), from any thread: menu_notice(text, seconds)
 static pthread_mutex_t notice_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -216,9 +218,10 @@ extern "C" bool menu_input_captured(void) { return capturing(); }
 
 bool menu_handle_event(const SDL_Event *e) {
     static bool back_down, start_down;
-    if (g_open.load() && bind_capture_event(e)) return true;  // Controls tab waiting for a new binding: it takes the press
+    bool ig_open = ingame_options_is_open();
+    if ((g_open.load() || ig_open) && bind_capture_event(e)) return true;  // Controls tab waiting for a new binding: it takes the press
     // its Controller order page: the controllers are its own (but Guide and Back + Start, the menu's open / close)
-    if (g_open.load() && input_pad_order_event(e)) return true;
+    if ((g_open.load() || ig_open) && input_pad_order_event(e)) return true;
     if (e->type == SDL_EVENT_KEY_DOWN) g_last_pad = false;
     if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) g_last_pad = true;
     if (g_kbd.load() == 1 && e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat) {  // Enter confirms, Esc cancels
@@ -230,13 +233,17 @@ bool menu_handle_event(const SDL_Event *e) {
         return true;
     }
     // typing (a text field, the on-screen keyboard, the name entry): keys are text, not menu shortcuts
-    bool typing = g_kbd.load() == 1 || (g_open.load() && g_text_busy.load());
+    bool typing = g_kbd.load() == 1 || ((g_open.load() || ig_open) && g_text_busy.load());
+    if (!g_open.load() && g_kbd.load() != 1 && ingame_options_handle_event(e, g_open.load())) return true;
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN:
         if (!e->key.repeat && (e->key.scancode == SDL_SCANCODE_F1 ||
                                ((e->key.scancode == SDL_SCANCODE_ESCAPE || e->key.scancode == SDL_SCANCODE_AC_BACK) &&
-                                !g_open.load()))) {  // (AC_BACK: Android's Back)
-            if (!typing) set_open(!g_open.load());  // (Esc with the menu open goes to ImGui below: it cancels a field)
+                                !g_open.load() && !ig_open))) {  // (AC_BACK: Android's Back)
+            if (!typing) {
+                if (ig_open) ingame_options_close();
+                else set_open(!g_open.load());  // (Esc with either menu open goes to ImGui below: it cancels a field)
+            }
             return true;
         }
         if (!e->key.repeat && (e->key.scancode == SDL_SCANCODE_F11 ||
@@ -277,7 +284,8 @@ bool menu_handle_event(const SDL_Event *e) {
         if (e->gbutton.button == SDL_GAMEPAD_BUTTON_BACK) back_down = down;
         if (e->gbutton.button == SDL_GAMEPAD_BUTTON_START) start_down = down;
         if (down && !typing && ((back_down && start_down) || e->gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE)) {
-            set_open(!g_open.load());
+            if (ig_open) ingame_options_close();
+            else set_open(!g_open.load());
             return true;
         }
         if (!capturing()) return false;
@@ -337,6 +345,7 @@ bool menu_handle_event(const SDL_Event *e) {
 void menu_apply_window_requests(void *win) {
     SDL_Window *w = (SDL_Window *)win;
     g_pixel_density = ui_window_density(w);  // (runtime/ui/tvout_ios.mm: the TV's real pixels when on one)
+    ingame_options_set_density(g_pixel_density);
     {
         float ds = SDL_GetWindowDisplayScale(w);
         g_display_scale = ds > 0 ? ds : g_pixel_density;
@@ -347,13 +356,13 @@ void menu_apply_window_requests(void *win) {
         }
     }
     // (Controls > Controller order: the controllers change players on this thread)
-    input_pad_order_tick(g_open.load());
+    input_pad_order_tick(g_open.load() || ingame_options_is_open());
     rumble_tick();  // (the game's vibration to the controllers: runtime/hle/rumble.c)
     static bool text_input;
 #if (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE) || defined(__ANDROID__)
     // (iOS, Android: text input brings up the system keyboard - only for a text field or the name entry, not the whole
     // menu)
-    bool want_text = (g_open.load() && g_text_busy.load()) || (g_kbd.load() == 1 && !g_last_pad.load());
+    bool want_text = ((g_open.load() || ingame_options_is_open()) && g_text_busy.load()) || (g_kbd.load() == 1 && !g_last_pad.load());
 #else
     bool want_text = capturing();
 #endif
@@ -997,6 +1006,7 @@ static void tab_about(void) { render_tab_overlay(OPT_TAB_CONTROLS, "##controls",
 // Reboot (runtime/main.c): the game is gone - menu and name dialog close; the ImGui context stays.
 RT_ON_RESET(menu_reset) {
     options_clear_restart_needed();
+    ingame_options_reset();
     set_open(false);
     g_kbd = 0;
     osk_cancel();
@@ -1553,7 +1563,9 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         extern bool game_online_setup_due(void);  // runtime/game_hooks.c (the game's own, or none)
         if (++frames == 120 && game_online_setup_due()) menu_online_setup_open(true);
     }
-    if (!open && !kbd && !g_settings.show_fps && !g_settings.show_memory && !ov_img && !touchpad_visible() && !notice_active()) {
+    bool ig_render = ingame_options_should_render();
+    bool ig_open = ingame_options_is_open();
+    if (!open && !kbd && !ig_render && !g_settings.show_fps && !g_settings.show_memory && !ov_img && !touchpad_visible() && !notice_active()) {
         if (g_inited) { pthread_mutex_lock(&q_lock); q_events.clear(); pthread_mutex_unlock(&q_lock); }
         return;
     }
@@ -1672,7 +1684,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         static const char *drag_shots = getenv("LARECOMP_MENU_DRAG_SHOTS");
         bool stroke = drag_test && open && drag_test_frame(io, open_frames);
         float dt = drag_shots ? 1.0f / 60 : fminf(io.DeltaTime, 1.0f / 20);
-        if (open) touch_drag_scroll(io, scale, dt);
+        if (open || ig_open) touch_drag_scroll(io, scale, dt);
         if (drag_test && open && (stroke || g_sb.mode != SB_IDLE)) {
             LOG("[menu-drag] frame %ld dt %.2f ms mode %d scroll %.1f shift %.1f v %.0f build %.2f ms\n", open_frames,
                 io.DeltaTime * 1000, g_sb.mode, sb_scroll(&g_sb), sb_shift(&g_sb), g_sb.v, g_menu_build_ms);
@@ -1777,11 +1789,23 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         osk_draw(g_font_big, scale);  // (a text field activated with the controller)
     }
 
+    if (ig_render) {
+        ImFont *keep_f = g_font, *keep_b = g_font_big;
+        g_font = g_menu_font ? g_menu_font : g_font;
+        g_font_big = g_menu_font_big ? g_menu_font_big : g_font_big;
+        if (g_touch_ui && ig_open) ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 34 * scale);
+        ingame_options_draw(io.DisplaySize.x, io.DisplaySize.y, scale, g_safe_x.load(), g_safe_y.load(),
+                            g_safe_w.load(), g_safe_h.load(), g_font, g_font_big, open, menu_ab_swapped(),
+                            input_pad_family());
+        if (g_touch_ui && ig_open) ImGui::PopStyleVar();
+        g_font = keep_f, g_font_big = keep_b;
+    }
+
     if (kbd) keyboard_draw(io, scale);
     ImGui::Render();
     g_menu_build_ms = (SDL_GetTicksNS() - build_t0) / 1e6;  // (the drag test's log)
     g_drew = true;
-    g_text_busy = open && ui_text_busy();
+    g_text_busy = (open || ingame_options_is_open()) && ui_text_busy();
 #ifdef __APPLE__
     id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
     ImGui_ImplMetal_RenderDrawData(ImGui::GetDrawData(), cb, enc);

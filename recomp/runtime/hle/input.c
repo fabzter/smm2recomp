@@ -1017,7 +1017,10 @@ static void fill_state(Cpu *c, uint8_t *s, uint32_t id, bool single) {
     // presses) still reaches the game. game_input_mask: buttons of the player's a host screen keeps for itself.
     extern bool game_overlay_captured(void);
     extern uint64_t game_input_mask(void);
+    extern bool ingame_options_btn_nav_active(void);
+    bool btn_nav = ingame_options_btn_nav_active();
     bool menu = menu_input_captured() || game_overlay_captured();  // the overlay menu / name entry has the controls (typing there isn't for the game)
+    bool pad_masked = menu || btn_nav;
     uint64_t touch_b = 0;  // the on-screen controller (runtime/ui/touchpad.mm)
     int32_t touch_lx = 0, touch_ly = 0;
     if (!menu) touchpad_state(&touch_b, &touch_lx, &touch_ly);
@@ -1035,7 +1038,8 @@ static void fill_state(Cpu *c, uint8_t *s, uint32_t id, bool single) {
         was = sw;
         if (sw) pb = (pb & ~3ull) | (pb >> BTN_A & 1) << BTN_B | (pb >> BTN_B & 1) << BTN_A;
     }
-    uint64_t b = menu ? script_buttons : ((key_buttons | pb | touch_b) & game_input_mask()) | script_buttons;
+    uint64_t b = pad_masked ? ((menu ? 0 : touch_b) | script_buttons)
+                            : ((key_buttons | pb | touch_b) & game_input_mask()) | script_buttons;
     {   // injected Plus: held for ~10 presented frames (the game polls several times per frame)
         extern uint64_t renderer_present_count(void);
         static uint64_t until;
@@ -1047,8 +1051,8 @@ static void fill_state(Cpu *c, uint8_t *s, uint32_t id, bool single) {
     int32_t plx = pad_lx, ply = pad_ly, prx = pad_rx, pry = pad_ry;
     stick_deadzone(&plx, &ply, g_settings.stick_deadzone_l);
     stick_deadzone(&prx, &pry, g_settings.stick_deadzone_r);
-    int32_t lx = clamp_axis((menu ? 0 : key_lx + plx + touch_lx) + script_lx);
-    int32_t ly = clamp_axis((menu ? 0 : key_ly + ply + touch_ly) + script_ly);
+    int32_t lx = clamp_axis((menu ? 0 : (btn_nav ? 0 : key_lx + plx) + touch_lx) + script_lx);
+    int32_t ly = clamp_axis((menu ? 0 : (btn_nav ? 0 : key_ly + ply) + touch_ly) + script_ly);
     int32_t rx = clamp_axis((menu ? 0 : key_rx + prx) + script_rx);
     int32_t ry = clamp_axis((menu ? 0 : key_ry + pry) + script_ry);
     extern bool mirror_input(void);  // mirror mode, the world on screen (runtime/hle/mirror.c): left and right swap

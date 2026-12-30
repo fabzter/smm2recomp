@@ -137,6 +137,7 @@ void launcher_run(const char *root) { (void)root; }
 void launcher_boot_env(void) {}
 void launcher_update_check_start(void) {}
 bool menu_input_captured(void) { return false; }
+bool ingame_options_btn_nav_active(void) { return false; }
 int menu_keyboard_run(const char *initial, int max_len, char *out, int cap) {  // the name entry: cancelled
     (void)initial; (void)max_len; (void)out; (void)cap;
     return 0;

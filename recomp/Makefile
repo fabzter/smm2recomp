@@ -695,6 +695,14 @@ test-options-registry: build/test_options_registry
 	./build/test_options_registry
 .PHONY: test-options-registry
 
+# In-Game Options pure logic (runtime/ui/ingame_options.h): projection, debounce, focus isolation, no GUI files
+build/test_ingame_options_logic: tools/test_ingame_options_logic.c runtime/ui/ingame_options_logic.c runtime/ui/ingame_options.h
+	@mkdir -p build
+	$(HOSTCC_TEST) -std=gnu11 -O1 -Wall -Iruntime -o $@ tools/test_ingame_options_logic.c runtime/ui/ingame_options_logic.c -lm
+test-ingame-options-logic: build/test_ingame_options_logic
+	./build/test_ingame_options_logic
+.PHONY: test-ingame-options-logic
+
 # The name entry's character set for the console's fonts (runtime/ui/glyph_set.h), no game files
 build/test_glyph_set: tools/test_glyph_set.c runtime/ui/glyph_set.h
 	@mkdir -p build
