@@ -44,6 +44,12 @@ stage_common() {
     cp -R "build/hactool-$target" "$dest/hactool"
     # licenses
     cp LICENSE-LASRecomp "$dest/licenses/LICENSE-LASRecomp.txt"
+    cp games/sm35/server/LICENSE-bros35 "$dest/licenses/LICENSE-bros35.txt"
+    {
+        sed -n '1,22p' third_party/puff/puff.h
+        echo
+        cat third_party/puff/README
+    } > "$dest/licenses/LICENSE-puff.txt"
     cp third_party/imgui/LICENSE.txt "$dest/licenses/LICENSE-imgui.txt"
     cp third_party/smaa/LICENSE.txt "$dest/licenses/LICENSE-smaa.txt" 2>/dev/null || true
     cp third_party/zstd/LICENSE "$dest/licenses/LICENSE-zstd.txt"
@@ -53,6 +59,9 @@ stage_common() {
         echo "Third-party components in this package and their licenses (the project's own code: see the source repository)"
         echo
         echo "- LAS Recomp (the recompiler and runtime this is forked from): MIT, licenses/LICENSE-LASRecomp.txt"
+        echo "- gminustwo/bros35 (embedded SM35 server & bot host): MIT, licenses/LICENSE-bros35.txt"
+        echo "- sm35recomp (SM35 integration patterns): GPL-3.0-or-later, source repository"
+        echo "- puff (zlib deflate decoder for SM35 event archives): zlib license, licenses/LICENSE-puff.txt"
         echo "- Dear ImGui (the setup screen and the overlay menu): MIT, licenses/LICENSE-imgui.txt"
         echo "- SMAA (built in): MIT-style, licenses/LICENSE-smaa.txt"
         echo "- Mbed TLS 3.6 (built in: the game's TLS client): Apache-2.0, licenses/Apache-2.0.txt"

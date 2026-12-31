@@ -229,6 +229,14 @@ bool rt_remove_game_files(const char *game_dir) {
     }
     bool ok = true;
     for (size_t i = 0; i < sizeof GAME_FILES / sizeof *GAME_FILES; i++) ok &= rt_remove_game_file(game_dir, GAME_FILES[i]);
+    for (int k = 0; k < GAME_KIND_COUNT; k++) {
+        const GameDescriptor *d = rt_game_desc((GameKind)k);
+        if (!d || !d->gamelib_name || !strcmp(d->gamelib_name, GAMELIB_NAME)) continue;
+        char id_name[256];
+        snprintf(id_name, sizeof id_name, "%s.id", d->gamelib_name);
+        ok &= rt_remove_game_file(game_dir, d->gamelib_name);
+        ok &= rt_remove_game_file(game_dir, id_name);
+    }
     rmdir(game_dir);  // only if empty: anything else in there stays
     return ok;
 }
@@ -257,6 +265,14 @@ unsigned long long rt_game_files_size(const char *game_dir) {
     char p[1100];
     for (size_t i = 0; i < sizeof GAME_FILES / sizeof *GAME_FILES; i++) {
         snprintf(p, sizeof p, "%s" SEP "%s", game_dir, GAME_FILES[i]);
+        n += tree_size(p);
+    }
+    for (int k = 0; k < GAME_KIND_COUNT; k++) {
+        const GameDescriptor *d = rt_game_desc((GameKind)k);
+        if (!d || !d->gamelib_name || !strcmp(d->gamelib_name, GAMELIB_NAME)) continue;
+        snprintf(p, sizeof p, "%s" SEP "%s", game_dir, d->gamelib_name);
+        n += tree_size(p);
+        snprintf(p, sizeof p, "%s" SEP "%s.id", game_dir, d->gamelib_name);
         n += tree_size(p);
     }
     return n;

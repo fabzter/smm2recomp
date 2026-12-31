@@ -13,7 +13,7 @@ Super Mario Bros. 35 connects through a pluggable server layer (`recomp/games/sm
 
 ### Bot Matches Policies (`bros35` presets)
 
-- **Auto** *(default)*: Probes the remote server's `GET /status` endpoint on matchmaking. Joins the live server when reachable; falls back seamlessly to the embedded `local_bots` server if unreachable.
+- **Auto** *(default)*: Probes the remote server's `GET /status` endpoint on matchmaking (1.5 s connect timeout, 1.5 s receive timeout). Joins the live server when reachable; falls back seamlessly to the embedded `local_bots` server if unreachable.
 - **Always**: Always plays against 34 bots locally without probing the remote server.
 - **Players only**: Always connects to the remote server even when empty or unreachable (no local fallback).
 
@@ -39,7 +39,7 @@ Place an optional `sm35_servers.ini` file in the data root (`rt_data_root()`). E
 | `eagle_host` | No | Optional separate Eagle relay hostname or IPv4 address |
 | `label` | No | Display label in UI (defaults to `<id>`) |
 | `desc` | No | Help description shown in UI |
-| `tls_trust` | No | `none` / `plain`, `roots` *(default for `nex_tls`)*, `pin`, `local-ca`, or `any` |
+| `tls_trust` | No | `none` / `plain` *(rejected for `proto=nex_tls`)*, `roots` *(default for `nex_tls`)*, `pin`, `local-ca`, or `any` |
 | `tls_pin` | For `tls_trust=pin` | 64-character hex SHA-256 digest of the server leaf certificate's SPKI (DER) |
 | `tls_ca` | For `tls_trust=local-ca` | Path to PEM CA certificate bundle |
 | `id_token_file` | No | Optional ID token file overriding the local HS256 JWT (`nex_tls` only) |

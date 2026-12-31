@@ -20,9 +20,11 @@ __attribute__((weak)) bool sm35_net_is_relay_target(uint32_t orig_ip, uint16_t m
     return false;
 }
 __attribute__((weak)) bool sm35_local_match_active(void) { return false; }
-__attribute__((weak)) int sm35_net_tls_trust(const uint8_t **pin_out, const char **ca_out) {
-    if (pin_out) *pin_out = NULL;
-    if (ca_out) *ca_out = NULL;
+__attribute__((weak)) int sm35_net_tls_trust(uint8_t pin_out[32], bool *has_pin_out, char *ca_out, size_t ca_cap) {
+    (void)pin_out;
+    (void)ca_cap;
+    if (has_pin_out) *has_pin_out = false;
+    if (ca_out && ca_cap) ca_out[0] = 0;
     return NET_TRUST_ROOTS;
 }
 __attribute__((weak)) size_t sm35_net_relay_extra_tx(const uint8_t *tx, size_t n, uint8_t *out, size_t cap) {

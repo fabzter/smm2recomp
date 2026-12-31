@@ -37,7 +37,6 @@ bool mods_page_back(void);              // runtime/ui/mods_page.mm (C++ linkage)
 
 static pthread_mutex_t g_ig_lock = PTHREAD_MUTEX_INITIALIZER;
 static IngameInputState g_st;
-static bool g_chord_l, g_chord_r, g_chord_minus;
 static std::atomic<bool> g_open_atomic{false};
 static std::atomic<bool> g_nav_atomic{false};
 static std::atomic<bool> g_shown_atomic{false};
@@ -140,7 +139,6 @@ void ingame_options_close(void) { ingame_options_close_internal(true); }
 void ingame_options_reset(void) {
     pthread_mutex_lock(&g_ig_lock);
     memset(&g_st, 0, sizeof g_st);
-    g_chord_l = g_chord_r = g_chord_minus = false;
     g_ig_tab.store(OPT_TAB_GAME);
     g_ig_tab_req.store(-2);
     g_ig_focus_tab.store(-99);
@@ -170,17 +168,29 @@ bool ingame_options_handle_event(const SDL_Event *e, bool f1_open) {
                      (e->type == SDL_EVENT_GAMEPAD_BUTTON_UP && is_cancel_pad);
     bool cancel_down = (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat && is_cancel_key) ||
                        (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && is_cancel_pad);
-    if (is_pad_btn &&
+    if (f1_open) {
+        pthread_mutex_lock(&g_ig_lock);
+        g_st.chord_l_down = g_st.chord_r_down = g_st.chord_minus_down = false;
+        g_st.chord_fired = false;
+        pthread_mutex_unlock(&g_ig_lock);
+    }
+    if (e->type == SDL_EVENT_GAMEPAD_REMOVED) {
+        pthread_mutex_lock(&g_ig_lock);
+        g_st.chord_l_down = g_st.chord_r_down = g_st.chord_minus_down = false;
+        g_st.chord_fired = false;
+        pthread_mutex_unlock(&g_ig_lock);
+        return false;
+    }
+    if (!f1_open && is_pad_btn &&
         (e->gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER ||
          e->gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER ||
          e->gbutton.button == SDL_GAMEPAD_BUTTON_BACK)) {
         bool down = (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
         pthread_mutex_lock(&g_ig_lock);
-        if (e->gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) g_chord_l = down;
-        else if (e->gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) g_chord_r = down;
-        else g_chord_minus = down;
-        IngameLogicAction cact = ingame_logic_sm35_chord(&g_st, g_chord_l, g_chord_r, g_chord_minus,
-                                                         rt_is_sm35(), now, f1_open);
+        bool l = (e->gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) ? down : g_st.chord_l_down;
+        bool r = (e->gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) ? down : g_st.chord_r_down;
+        bool m = (e->gbutton.button == SDL_GAMEPAD_BUTTON_BACK) ? down : g_st.chord_minus_down;
+        IngameLogicAction cact = ingame_logic_sm35_chord(&g_st, l, r, m, rt_is_sm35(), now, f1_open);
         if (cact == INGAME_ACT_OPENED) {
             g_ig_tab.store(OPT_TAB_SM35);
             on_opened_locked();

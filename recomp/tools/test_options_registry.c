@@ -123,6 +123,7 @@ typedef struct {
     const char *ids[256];
     const char *labels[256];
     const char *hints[256];
+    const char *tags[256];
     bool disabled[256];
     int nchoices[256];
     const char *choice_last[256];
@@ -135,6 +136,7 @@ static void enum_cb(const OptDesc *desc, const OptResolvedMeta *meta, void *user
         list->ids[list->count] = desc->id;
         list->labels[list->count] = meta->label;
         list->hints[list->count] = meta->hint;
+        list->tags[list->count] = meta->tag;
         list->disabled[list->count] = meta->disabled;
         list->nchoices[list->count] = meta->nchoices;
         list->choice_last[list->count] = (meta->choices && meta->nchoices > 0) ? meta->choices[meta->nchoices - 1] : NULL;
@@ -438,10 +440,15 @@ static void test_sm35_tab_in_smm2_installed_vs_missing(void) {
     g_last_switch_kind = -1;
     g_sm35_setup_calls = 0;
     EnumList l = {0};
+    snprintf(g_settings.sm35_server, sizeof g_settings.sm35_server, "bros35_public");
     options_enumerate_tab(OPT_TAB_SM35, &ctx, enum_cb, &l);
     CHECK(find_idx(&l, "sm35.play") >= 0, "sm35.play visible when installed in SMM2");
     CHECK(find_idx(&l, "sm35.setup") < 0, "sm35.setup hidden when installed");
     CHECK(find_idx(&l, "sm35.return_smm2") < 0, "sm35.return_smm2 hidden in SMM2");
+    int bmi_smm2 = find_idx(&l, "sm35.bot_matches");
+    CHECK(bmi_smm2 >= 0 && l.tags[bmi_smm2] == NULL,
+          "sm35.bot_matches has NULL tag outside SM35 (got %s)",
+          bmi_smm2 >= 0 && l.tags[bmi_smm2] ? l.tags[bmi_smm2] : "NULL");
 
     MockState play = {.target_label = "Play Super Mario Bros. 35"};
     options_render_tab(OPT_TAB_SM35, &ctx, &kMockPresenter, &play);
@@ -530,8 +537,12 @@ static void test_sm35_tab_in_sm35_and_conditional_rows(void) {
     memset(&l, 0, sizeof l);
     options_enumerate_tab(OPT_TAB_SM35, &ctx, enum_cb, &l);
     CHECK(find_idx(&l, "sm35.custom_host") < 0, "bros35_public hides Server Address");
-    CHECK(find_idx(&l, "sm35.bot_matches") >= 0 && find_idx(&l, "sm35.match_wait") >= 0,
+    int bmi_sm35 = find_idx(&l, "sm35.bot_matches");
+    CHECK(bmi_sm35 >= 0 && find_idx(&l, "sm35.match_wait") >= 0,
           "bros35_public shows Bot Matches & Wait for Players");
+    CHECK(bmi_sm35 >= 0 && l.tags[bmi_sm35] && !strcmp(l.tags[bmi_sm35], "Restart"),
+          "sm35.bot_matches has Restart tag inside SM35 (got %s)",
+          bmi_sm35 >= 0 && l.tags[bmi_sm35] ? l.tags[bmi_sm35] : "NULL");
 
     // Changing Server inside SM35 flags options_restart_needed()
     options_clear_restart_needed();

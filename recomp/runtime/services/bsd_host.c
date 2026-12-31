@@ -479,7 +479,7 @@ static void do_send(BsdSock *s, int fd, IpcReq *req, IpcResp *resp) {
     bool has_to = false;
     if (req->cmd == 11 && get_addr(in_buf(req, 1), &ip, &port)) has_to = true;
     if ((has_to || s->peer_ip) && !dest_ok(s, ip)) { log_refused("send to", ip, port); result(resp, -1, BSD_ENETUNREACH); return; }
-    if (has_to) host_addr(&to, ip, net_dest_port(ip, port));
+    if (has_to) host_addr(&to, ip, rt_is_sm35() ? port : net_dest_port(ip, port));
     if (s->type == 1 && !s->first_line[0] && len >= 4 && port == 80) {  // (net_log: what a plain-HTTP socket asks)
         char line[sizeof s->first_line];
         size_t k = 0;
@@ -546,7 +546,7 @@ static void do_recv(BsdSock *s, int fd, IpcReq *req, IpcResp *resp) {
                           (struct sockaddr *)&from, &fl);
         if (n >= 0) {
             uint32_t sip = ntohl(from.sin_addr.s_addr);
-            if (s->type == 2 && !net_dest_allowed_udp(sip)) continue;  // (a datagram from outside: dropped)
+            if (s->type == 2 && !(rt_is_sm35() ? sm35_net_dest_allowed(sip) : net_dest_allowed_udp(sip))) continue;  // (a datagram from outside: dropped)
             got += (size_t)n;
             s->bytes_in += (uint64_t)n;
             if (n > 0 && !s->t_first_in) s->t_first_in = plat_now_ns();

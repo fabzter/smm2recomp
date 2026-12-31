@@ -41,7 +41,7 @@
 #include "bsd.h"
 
 extern bool sm35_net_dest_allowed(uint32_t ip);
-extern int sm35_net_tls_trust(const uint8_t **pin_out, const char **ca_out);
+extern int sm35_net_tls_trust(uint8_t pin_out[32], bool *has_pin_out, char *ca_out, size_t ca_cap);
 extern size_t sm35_net_relay_extra_tx(const uint8_t *tx, size_t n, uint8_t *out, size_t cap);
 
 #define SSL_RESULT(d) MAKE_RESULT(123, d)
@@ -233,16 +233,21 @@ static bool conn_setup(SslConn *c) {
             snprintf(c->sni, sizeof c->sni, "%s", n);
         }
     }
-    const uint8_t *pin = NULL;
-    const char *ca_override = NULL;
-    NetTrust trust = rt_is_sm35() ? (NetTrust)sm35_net_tls_trust(&pin, &ca_override) : net_tls_trust();
+    uint8_t pin_buf[32];
+    bool has_pin = false;
+    char ca_buf[128] = "";
+    NetTrust trust = rt_is_sm35() ? (NetTrust)sm35_net_tls_trust(pin_buf, &has_pin, ca_buf, sizeof ca_buf) : net_tls_trust();
     if (trust == NET_TRUST_ANY && !(rt_is_sm35() ? sm35_net_dest_allowed(peer) : net_tls_any_allowed(peer))) {
         LOG("[ssl] %s (%s): \"accept any certificate\" is for local test servers and the ocw host only: refused\n",
             c->sni, pa);
         return false;
     }
-    if (trust == NET_TRUST_PIN && !pin) {
+    if (trust == NET_TRUST_PIN && !has_pin) {
         LOG("[ssl] %s (%s): SPKI pin trust selected with no valid 64-hex pin: refused\n", c->sni, pa);
+        return false;
+    }
+    if (trust != NET_TRUST_ANY && trust != NET_TRUST_PIN && trust != NET_TRUST_ROOTS && trust != NET_TRUST_LOCAL_CA) {
+        LOG("[ssl] %s (%s): unsupported TLS trust mode %d: refused (fail closed)\n", c->sni, pa, (int)trust);
         return false;
     }
     mbedtls_ssl_init(&c->ssl);
@@ -256,7 +261,7 @@ static bool conn_setup(SslConn *c) {
     if (trust == NET_TRUST_ANY) {
         mbedtls_ssl_conf_authmode(&c->conf, MBEDTLS_SSL_VERIFY_NONE);
     } else if (trust == NET_TRUST_PIN) {
-        memcpy(c->pin, pin, 32);
+        memcpy(c->pin, pin_buf, 32);
         c->has_pin = true;
         mbedtls_ssl_conf_authmode(&c->conf, MBEDTLS_SSL_VERIFY_OPTIONAL);
     } else if (trust == NET_TRUST_ROOTS) {
@@ -277,8 +282,8 @@ static bool conn_setup(SslConn *c) {
         }
         mbedtls_ssl_conf_ca_chain(&c->conf, &g_roots, NULL);  // (shared: c->ca stays empty, see roots_load)
         mbedtls_ssl_conf_authmode(&c->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
-    } else {
-        const char *ca_file = ca_override ? ca_override : net_tls_ca_path();
+    } else if (trust == NET_TRUST_LOCAL_CA) {
+        const char *ca_file = ca_buf[0] ? ca_buf : net_tls_ca_path();
         int r = mbedtls_x509_crt_parse_file(&c->ca, ca_file);
         if (r) {
             LOG("[ssl] no local test CA at %s (%s): run tools/nex_test_server once to make it\n", ca_file, errstr(r));
@@ -286,6 +291,12 @@ static bool conn_setup(SslConn *c) {
         }
         mbedtls_ssl_conf_ca_chain(&c->conf, &c->ca, NULL);
         mbedtls_ssl_conf_authmode(&c->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+    } else {
+        LOG("[ssl] %s (%s): unsupported TLS trust mode %d: refused (fail closed)\n", c->sni, pa, (int)trust);
+        mbedtls_ssl_free(&c->ssl);
+        mbedtls_ssl_config_free(&c->conf);
+        mbedtls_x509_crt_free(&c->ca);
+        return false;
     }
     static const char *alpn[] = {"http/1.1", NULL};  // (HTTP/1.1 only: the WebSocket upgrade)
     if (c->alpn_asked || c->opt[OPT_ENABLE_ALPN]) mbedtls_ssl_conf_alpn_protocols(&c->conf, alpn);

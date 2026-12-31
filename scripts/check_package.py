@@ -51,9 +51,9 @@ CERT_EXTENSIONS = {'.pem', '.key', '.crt', '.der', '.p12', '.pfx', '.csr'}
 KNOWN_SHA256 = {h: f'the v3.0.3 ExeFS file "{n}"' for n, h in versions.EXEFS_SHA256.items()}
 KNOWN_SHA256.update({h: f'the SM35 v1.0.2 ExeFS file "{n}"' for n, h in sm35_versions.EXEFS_SHA256.items()})
 DATA_DIRS = {'extracted', 'extracted-sm35', 'exefs', 'romfs', 'sysdata', 'private', 'generated', 'mods-generated',
-             '.gamebuild', 'save', 'save-sm35', 'sm35-ghosts', 'sm35-ghosts-shared', 'cache'}
+             '.gamebuild', 'save', 'save-sm35', 'sm35-ghosts', 'sm35-ghosts-shared', 'events-sm35', 'cache'}
 DATA_FILES = {'prod.keys', 'title.keys', 'dev.keys', 'setup.json', 'launcher.ini', 'larecomp.ini', 'smm2mods.ini',
-              'sm35_servers.ini', 'main.npdm'}
+              'sm35_servers.ini', 'bros35-player.id', 'main.npdm'}
 GAMELIB = re.compile(r'^(smm2|sm35)game\.(dylib|dll|so)(\.id)?$|^lib(smm2|sm35)game\.so(\.id)?$|^lasgame\.')
 GEN_CHUNK = re.compile(r'^(main|sdk)_(\d{3}|table)\.c$')
 GUEST_FN = re.compile(rb'f_7[0-9a-f]{9}\b')  # (recompiled functions are named by guest address: f_71xxxxxxxx)

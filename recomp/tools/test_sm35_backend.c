@@ -131,6 +131,16 @@ static void test_ini_presets_parsing_and_edge_cases(void) {
                "proto=bros35\n"
                "host=\n"
                "\n"
+               "[server.nex_none]\n"
+               "proto=nex_tls\n"
+               "host=127.0.0.1\n"
+               "tls_trust=none\n"
+               "\n"
+               "[server.nex_plain]\n"
+               "proto=nex_tls\n"
+               "host=127.0.0.1\n"
+               "tls_trust=plain\n"
+               "\n"
                "[server.revamped]\n"
                "proto=bros35\n"
                "host=10.0.0.99\n");
@@ -166,6 +176,8 @@ static void test_ini_presets_parsing_and_edge_cases(void) {
 
     assert(sm35_backend_find("badproto") == NULL);
     assert(sm35_backend_find("emptyhost") == NULL);
+    assert(sm35_backend_find("nex_none") == NULL);
+    assert(sm35_backend_find("nex_plain") == NULL);
 
     // Reloading replaces INI presets cleanly without duplicating or dropping built-ins.
     int reloaded = sm35_backend_load_presets(ini_path);
@@ -409,6 +421,89 @@ static void test_nexwire_ws_length_bounds(void) {
     printf("  ok test_nexwire_ws_length_bounds\n");
 }
 
+static void test_tls_trust_copy_and_cache_clearing(void) {
+    sm35_backend_init();
+    char ini_path[320];
+    snprintf(ini_path, sizeof ini_path, "%s/sm35_servers_cache.ini", g_test_data_root);
+    write_text(ini_path,
+               "[server.pinned_nex]\n"
+               "proto=nex_tls\n"
+               "host=127.0.0.1\n"
+               "port=20000\n"
+               "relay_port=20001\n"
+               "eagle_host=127.0.0.3\n"
+               "tls_trust=pin\n"
+               "tls_pin=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
+               "\n"
+               "[server.ca_nex]\n"
+               "proto=nex_tls\n"
+               "host=127.0.0.1\n"
+               "port=20000\n"
+               "tls_trust=local-ca\n"
+               "tls_ca=/tmp/test-sm35-ca.pem\n");
+
+    assert(sm35_backend_load_presets(ini_path) == 2);
+
+    // SPKI pin copied into caller buffer under lock.
+    assert(sm35_backend_select("pinned_nex"));
+    assert(sm35_backend_boot());
+    assert(sm35_net_dest_allowed(0x7F000001u));
+    assert(sm35_net_dest_allowed(0x7F000003u));
+    uint8_t pin[32] = {0};
+    bool has_pin = false;
+    char ca[128] = {0};
+    assert(sm35_net_tls_trust(pin, &has_pin, ca, sizeof ca) == NET_TRUST_PIN);
+    assert(has_pin == true);
+    assert(pin[0] == 0x01 && pin[1] == 0x23 && pin[31] == 0xef);
+    assert(ca[0] == 0);
+
+    // sm35_backend_select() clears cached target state (nex/eagle IPs and pin validity).
+    assert(sm35_backend_select("pinned_nex"));
+    assert(!sm35_net_dest_allowed(0x7F000001u));
+    assert(!sm35_net_dest_allowed(0x7F000003u));
+    has_pin = true;
+    assert(sm35_net_tls_trust(pin, &has_pin, ca, sizeof ca) == NET_TRUST_PIN);
+    assert(has_pin == false);
+
+    // Local CA path copied into caller buffer under lock.
+    assert(sm35_backend_select("ca_nex"));
+    assert(sm35_backend_boot());
+    assert(sm35_net_tls_trust(pin, &has_pin, ca, sizeof ca) == NET_TRUST_LOCAL_CA);
+    assert(has_pin == false);
+    assert(strcmp(ca, "/tmp/test-sm35-ca.pem") == 0);
+    sm35_backend_shutdown();
+
+    // Custom host getter copies under lock and setter clears remote cached target state.
+    assert(sm35_backend_select("bros35_custom"));
+    sm35_backend_set_bot_policy(SM35_BOTS_PLAYERS);
+    sm35_backend_set_custom_host("127.0.0.1:42400");
+    char host_buf[128] = {0};
+    assert(sm35_backend_get_custom_host(host_buf, sizeof host_buf) == true);
+    assert(strcmp(host_buf, "127.0.0.1:42400") == 0);
+    assert(sm35_backend_boot());
+    uint32_t ip = 0;
+    assert(sm35_net_resolve("g21f12900-lp1.s.n.srv.nintendo.net", &ip));
+    assert(ip == 0x7F000001u);
+    assert(sm35_net_dest_allowed(0x7F000001u));
+    assert(sm35_net_is_relay_target(0x7F000001u, 42401));
+
+    sm35_backend_set_custom_host("127.0.0.2:43000");
+    assert(sm35_backend_get_custom_host(host_buf, sizeof host_buf) == true);
+    assert(strcmp(host_buf, "127.0.0.2:43000") == 0);
+    assert(!sm35_net_dest_allowed(0x7F000001u));
+    assert(!sm35_net_is_relay_target(0x7F000001u, 42401));
+
+    // Empty custom host returns false and NUL-terminates caller buffer.
+    sm35_backend_set_custom_host("");
+    assert(sm35_backend_get_custom_host(host_buf, sizeof host_buf) == false);
+    assert(host_buf[0] == 0);
+
+    sm35_backend_set_bot_policy(SM35_BOTS_AUTO);
+    sm35_backend_shutdown();
+    sm35_backend_load_presets("/tmp/nonexistent-sm35-servers-12345.ini");
+    printf("  ok test_tls_trust_copy_and_cache_clearing\n");
+}
+
 int main(void) {
     char tmpl[] = "/tmp/test_sm35_backend_XXXXXX";
     assert(mkdtemp(tmpl) != NULL);
@@ -422,6 +517,7 @@ int main(void) {
     test_login_token_format();
     test_embedded_server_drains_active_client();
     test_nexwire_ws_length_bounds();
+    test_tls_trust_copy_and_cache_clearing();
 
     // Clean up temp files created during tests.
     char cmd[360];

@@ -50,6 +50,9 @@ static uint32_t g_frame_seen[35];
 static uint64_t g_watch_switch_ms;
 static bool g_fresh_runs = true;
 static uint64_t g_tiles_at;
+static int g_spectate_out_slot = -1;
+static int g_spectate_seen_slot = -1;
+static uint64_t g_spectate_out_since = 0;
 
 static pthread_mutex_t g_tap_mu = PTHREAD_MUTEX_INITIALIZER;
 static RelayTap g_tap;
@@ -189,13 +192,11 @@ void rt_spectate_frame(Cpu *c) {
     if (!g_tiles_at) g_tiles_at = now - 5000;
     else if (now - g_tiles_at >= 15000) g_tiles_at = now;
 
-    static int out_slot = -1, seen_slot = -1;
-    static uint64_t out_since;
-    if (LD32(mgr + 0x2a8) != 10) { out_slot = seen_slot = -1; return; }
+    if (LD32(mgr + 0x2a8) != 10) { g_spectate_out_slot = g_spectate_seen_slot = -1; return; }
     int slot = (int8_t)LD8(mgr + 0x2ad);
     if (slot < 0 || slot >= 35) return;
-    if (slot != seen_slot) {
-        seen_slot = slot, g_watch_switch_ms = now;
+    if (slot != g_spectate_seen_slot) {
+        g_spectate_seen_slot = slot, g_watch_switch_ms = now;
         return;
     }
     uint64_t w = LD64(players + (uint64_t)slot * 8);
@@ -203,9 +204,9 @@ void rt_spectate_frame(Cpu *c) {
     int id = LD8(w + 0x1f0);
     if (id >= 35) return;
     bool out = LD8(w + 0x158);
-    if (!out) out_slot = -1;
-    else if (out_slot != slot) out_slot = slot, out_since = now;
-    bool stuck = out && now - out_since >= 1500;
+    if (!out) g_spectate_out_slot = -1;
+    else if (g_spectate_out_slot != slot) g_spectate_out_slot = slot, g_spectate_out_since = now;
+    bool stuck = out && now - g_spectate_out_since >= 1500;
     bool still = !out && !(g_moved_ms[id] && now - g_moved_ms[id] < 3000);
     if ((!stuck && !still) || now - g_watch_switch_ms < (stuck ? 1500 : 5000)) return;
     g_watch_switch_ms = now;
@@ -222,6 +223,9 @@ void rt_spectate_frame(Cpu *c) {
 RT_ON_RESET(sm35_bots_reset) {
     g_hooked = false;
     g_remote_waiting = NULL;
+    g_spectate_out_slot = -1;
+    g_spectate_seen_slot = -1;
+    g_spectate_out_since = 0;
 }
 
 void sm35_bots_hooks_init(void) {
@@ -243,6 +247,9 @@ void bots_relay_connecting(void) {
     g_watch_switch_ms = 0;
     g_fresh_runs = true;
     g_tiles_at = 0;
+    g_spectate_out_slot = -1;
+    g_spectate_seen_slot = -1;
+    g_spectate_out_since = 0;
     pthread_mutex_lock(&g_tap_mu);
     memset(&g_tap, 0, sizeof g_tap);
     pthread_mutex_unlock(&g_tap_mu);

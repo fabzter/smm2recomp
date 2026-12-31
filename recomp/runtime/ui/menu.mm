@@ -887,9 +887,11 @@ static bool ctx_has_mods(void) {
 static bool ctx_sm35_installed(void) { return rt_game_ready(GAME_KIND_SM35); }
 static bool ctx_in_sm35(void) { return rt_is_sm35(); }
 static void ctx_request_game_switch(int kind) {
+    settings_save();
     if (rt_request_game_switch((GameKind)kind)) options_close_active();
 }
 static void ctx_request_sm35_setup(void) {
+    settings_save();
 #ifdef _WIN32
     _putenv_s("RECOMP_LAUNCHER_SHOW", "sm35");
 #else

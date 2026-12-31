@@ -5,7 +5,7 @@
 // 2 ...WithApplicationId), IBcatService (10100 RequestSyncDeliveryCache -> IDeliveryCacheProgressService),
 // IDeliveryCacheStorageService (0 CreateFileService, 1 CreateDirectoryService, 10 EnumerateDeliveryCacheDirectory),
 // IDeliveryCacheFileService and IDeliveryCacheDirectoryService (0 Open, 1 Read, 2 GetSize / GetCount, 3 GetDigest).
-// Nothing here goes online. (Super Mario Bros. 35 creates the service at start-up; Nextendo Network delivers its
+// Nothing here goes online. (Super Mario Bros. 35 creates the service at start-up; community servers deliver their
 // Special Battle event as a RomFS file instead, not through this cache.)
 #include <stdlib.h>
 #include <string.h>

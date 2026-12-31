@@ -70,7 +70,7 @@ int sm35_backend_bot_policy(void);
 void sm35_backend_set_match_wait(int wait_s);
 int sm35_backend_match_wait(void);
 void sm35_backend_set_custom_host(const char *host);
-const char *sm35_backend_custom_host(void);
+bool sm35_backend_get_custom_host(char *out, size_t cap);
 void sm35_backend_set_local_ports(uint16_t port, uint16_t relay_port);
 bool sm35_backend_set_preset_target(const char *id, const char *host, uint16_t port, uint16_t relay_port);
 bool sm35_local_match_active(void);
@@ -84,7 +84,7 @@ bool sm35_net_resolve(const char *host, uint32_t *ip_out);
 bool sm35_net_map_connect(uint32_t *ip, uint16_t *port, bool *use_tls);
 bool sm35_net_dest_allowed(uint32_t ip);
 bool sm35_net_is_relay_target(uint32_t orig_ip, uint16_t mapped_port);
-int sm35_net_tls_trust(const uint8_t **pin_out, const char **ca_out);
+int sm35_net_tls_trust(uint8_t pin_out[32], bool *has_pin_out, char *ca_out, size_t ca_cap);
 size_t sm35_net_relay_extra_tx(const uint8_t *tx, size_t n, uint8_t *out, size_t cap);
 bool sm35_net_id_token(char *out, size_t cap, uint64_t *pid_out);
 

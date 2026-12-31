@@ -320,7 +320,7 @@ static void fmt_sm35_server(const OptContext *ctx, OptResolvedMeta *out) {
     }
 }
 
-static void fmt_sm35_custom_host(const OptContext *ctx, OptResolvedMeta *out) {
+static void fmt_sm35_restart_tag(const OptContext *ctx, OptResolvedMeta *out) {
     if (pred_in_sm35(ctx)) out->tag = "Restart";
 }
 
@@ -692,7 +692,7 @@ static const OptDesc kStaticItems[] = {
      .label = "Server Address",
      .hint = "Host or host:port for the selected custom server.",
      .desc = "Address of your custom bros35-server or community NEX/TLS server (host or host:port).",
-     .visible = pred_sm35_supports_custom_host, .format_meta = fmt_sm35_custom_host,
+     .visible = pred_sm35_supports_custom_host, .format_meta = fmt_sm35_restart_tag,
      .bind.txt = {.buf = g_settings.sm35_custom_host, .cap = sizeof g_settings.sm35_custom_host,
                   .placeholder = "host:port"},
      .save_on_change = true, .on_change = on_sm35_config_change},
@@ -701,7 +701,7 @@ static const OptDesc kStaticItems[] = {
      .hint = "Auto falls back to 34 local bots when matchmaking is empty or unreachable.",
      .desc = "Auto: wait for players, then fall back to local bots if unreachable. Always bots: skip the remote "
              "server and play 34 local bots immediately. Players only: never fall back to local bots.",
-     .visible = pred_sm35_supports_bots,
+     .visible = pred_sm35_supports_bots, .format_meta = fmt_sm35_restart_tag,
      .bind.c = {.value = &g_settings.sm35_bot_matches, .names = k_sm35_bot_modes, .n = 3, .def = 0, .wrap = true},
      .save_on_change = true, .on_change = on_sm35_config_change},
     {.id = "sm35.match_wait", .tab = OPT_TAB_SM35, .kind = OPT_INT, .order = 70, .indent = 1,

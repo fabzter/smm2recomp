@@ -69,6 +69,7 @@ static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static bool g_inited;
 static bool g_booted;
 static bool g_local_server_running;
+static uint64_t g_session_gen;
 
 static Sm35ServerSpec g_presets[SM35_MAX_PRESETS];
 static int g_npresets;
@@ -510,31 +511,41 @@ static int prov_remote_probe(const Sm35ServerSpec *spec) {
     return tcp_probe_status(host, port);
 }
 
-static void decide_remote_session_locked(const Sm35ServerSpec *spec) {
-    if (g_decision >= 0) return;
+static void clear_target_cache_locked(void) {
+    g_decision = -1;
+    g_fallback_why[0] = 0;
+    g_remote_ip = g_nex_ip = g_eagle_ip = 0;
+    g_remote_port = g_remote_relay_port = g_nex_port = g_nex_relay_port = 0;
+    g_pin_valid = false;
+}
+
+static bool decide_remote_session_locked(const Sm35ServerSpec *spec) {
+    if (g_decision >= 0) return true;
     char host[128];
     uint16_t port = 0, rport = 0;
     effective_host_port_locked(spec, host, sizeof host, &port, &rport);
     if (!host[0]) {
         g_decision = 1;
         snprintf(g_fallback_why, sizeof g_fallback_why, "no server address set");
-        return;
+        return true;
     }
     if (g_bot_policy == SM35_BOTS_ALWAYS) {
         g_decision = 1;
         snprintf(g_fallback_why, sizeof g_fallback_why, "Bot matches: Always");
-        return;
+        return true;
     }
     if (g_bot_policy == SM35_BOTS_PLAYERS) {
         g_decision = 0;
         g_fallback_why[0] = 0;
-        return;
+        return true;
     }
     // SM35_BOTS_AUTO: probe server outside g_mu so network I/O never stalls other readers.
+    uint64_t gen = g_session_gen;
     pthread_mutex_unlock(&g_mu);
     int waiting = tcp_probe_status(host, port);
     pthread_mutex_lock(&g_mu);
-    if (g_decision >= 0) return;
+    if (g_session_gen != gen) return false;
+    if (g_decision >= 0) return true;
     if (waiting == -2) {
         g_decision = 1;
         snprintf(g_fallback_why, sizeof g_fallback_why, "Bot matches: Auto, server unreachable");
@@ -544,6 +555,7 @@ static void decide_remote_session_locked(const Sm35ServerSpec *spec) {
         if (waiting >= 0)
             LOG("[sm35/net] bros35 server %s:%u reachable (%d waiting)\n", host, port, waiting);
     }
+    return true;
 }
 
 static bool prov_remote_start(const Sm35ServerSpec *spec) {
@@ -566,6 +578,7 @@ static bool prov_remote_start(const Sm35ServerSpec *spec) {
 
 static void prov_remote_stop(void) {
     pthread_mutex_lock(&g_mu);
+    g_session_gen++;
     stop_embedded_server_locked();
     g_decision = -1;
     g_fallback_why[0] = 0;
@@ -583,7 +596,12 @@ static bool prov_remote_resolve(const char *host, uint32_t *ip_out) {
         pthread_mutex_unlock(&g_mu);
         return false;
     }
-    if (strncmp(host, "g21f12900-", 10) == 0 || g_decision < 0) decide_remote_session_locked(spec);
+    if (strncmp(host, "g21f12900-", 10) == 0 || g_decision < 0) {
+        if (!decide_remote_session_locked(spec)) {
+            pthread_mutex_unlock(&g_mu);
+            return false;
+        }
+    }
     if (g_decision == 1) {
         start_embedded_server_locked();
         pthread_mutex_unlock(&g_mu);
@@ -885,6 +903,10 @@ static int flush_ini_section_locked(bool have_sec, bool proto_ok, bool has_offli
     if (!has_trust) {
         cur->tls_trust = (cur->proto == SM35_PROTO_NEX_TLS) ? NET_TRUST_ROOTS : NET_TRUST_NONE;
     }
+    if (cur->proto == SM35_PROTO_NEX_TLS && cur->tls_trust == NET_TRUST_NONE) {
+        LOG("[sm35/servers] skipping preset [%s]: tls_trust=none is not allowed for proto=nex_tls\n", cur->id);
+        return 0;
+    }
     if (!has_offline) {
         cur->offline_practice_default = (cur->proto != SM35_PROTO_NEX_TLS);
     }
@@ -1018,8 +1040,7 @@ bool sm35_backend_select(const char *id) {
         return false;
     }
     snprintf(g_selected_id, sizeof g_selected_id, "%s", s->id);
-    g_decision = -1;
-    g_fallback_why[0] = 0;
+    clear_target_cache_locked();
     pthread_mutex_unlock(&g_mu);
     return true;
 }
@@ -1062,13 +1083,18 @@ void sm35_backend_set_custom_host(const char *host) {
     sm35_backend_init();
     pthread_mutex_lock(&g_mu);
     snprintf(g_custom_host, sizeof g_custom_host, "%s", host ? host : "");
-    g_decision = -1;
+    clear_target_cache_locked();
     pthread_mutex_unlock(&g_mu);
 }
 
-const char *sm35_backend_custom_host(void) {
+bool sm35_backend_get_custom_host(char *out, size_t cap) {
     sm35_backend_init();
-    return g_custom_host;
+    if (!out || !cap) return false;
+    pthread_mutex_lock(&g_mu);
+    snprintf(out, cap, "%s", g_custom_host);
+    bool non_empty = g_custom_host[0] != 0;
+    pthread_mutex_unlock(&g_mu);
+    return non_empty;
 }
 
 void sm35_backend_set_local_ports(uint16_t port, uint16_t relay_port) {
@@ -1093,9 +1119,7 @@ bool sm35_backend_set_preset_target(const char *id, const char *host, uint16_t p
     snprintf(s->host, sizeof s->host, "%s", host ? host : "");
     s->port = port;
     s->relay_port = relay_port;
-    g_decision = -1;
-    g_remote_ip = 0;
-    g_nex_ip = 0;
+    clear_target_cache_locked();
     pthread_mutex_unlock(&g_mu);
     return true;
 }
@@ -1124,6 +1148,7 @@ bool sm35_backend_boot(void) {
 
 void sm35_backend_shutdown(void) {
     pthread_mutex_lock(&g_mu);
+    g_session_gen++;
     for (int i = 0; i < g_nproviders; i++) {
         void (*stop_fn)(void) = g_providers[i] ? g_providers[i]->stop : NULL;
         if (stop_fn) {
@@ -1134,11 +1159,7 @@ void sm35_backend_shutdown(void) {
     }
     stop_embedded_server_locked();
     g_booted = false;
-    g_decision = -1;
-    g_fallback_why[0] = 0;
-    g_remote_ip = g_nex_ip = g_eagle_ip = 0;
-    g_remote_port = g_remote_relay_port = g_nex_port = g_nex_relay_port = 0;
-    g_pin_valid = false;
+    clear_target_cache_locked();
     pthread_mutex_unlock(&g_mu);
 }
 
@@ -1228,17 +1249,18 @@ bool sm35_net_is_relay_target(uint32_t orig_ip, uint16_t mapped_port) {
     return relay;
 }
 
-int sm35_net_tls_trust(const uint8_t **pin_out, const char **ca_out) {
+int sm35_net_tls_trust(uint8_t pin_out[32], bool *has_pin_out, char *ca_out, size_t ca_cap) {
     sm35_backend_init();
-    if (pin_out) *pin_out = NULL;
-    if (ca_out) *ca_out = NULL;
+    if (has_pin_out) *has_pin_out = false;
+    if (ca_out && ca_cap) ca_out[0] = 0;
     pthread_mutex_lock(&g_mu);
     const Sm35ServerSpec *spec = active_preset_locked();
     int trust = spec ? spec->tls_trust : NET_TRUST_ROOTS;
-    if (spec && trust == NET_TRUST_PIN && g_pin_valid && pin_out) {
-        *pin_out = g_pin_bytes;
-    } else if (spec && trust == NET_TRUST_LOCAL_CA && spec->tls_pin_or_ca[0] && ca_out) {
-        *ca_out = spec->tls_pin_or_ca;
+    if (spec && trust == NET_TRUST_PIN && g_pin_valid) {
+        if (pin_out) memcpy(pin_out, g_pin_bytes, 32);
+        if (has_pin_out) *has_pin_out = true;
+    } else if (spec && trust == NET_TRUST_LOCAL_CA && spec->tls_pin_or_ca[0]) {
+        if (ca_out && ca_cap) snprintf(ca_out, ca_cap, "%s", spec->tls_pin_or_ca);
     }
     pthread_mutex_unlock(&g_mu);
     return trust;
