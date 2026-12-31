@@ -711,6 +711,14 @@ test-game-registry: build/test_game_registry
 	./build/test_game_registry
 .PHONY: test-game-registry
 
+# Dispatch hot-swap cache reset regression test (runtime/dispatch.c): clears guest_sym & rt_host_fn_name caches
+build/test_dispatch_reset: tools/test_dispatch_reset.c runtime/dispatch.c runtime/rt.h runtime/hle.h runtime/gamelib.h
+	@mkdir -p build
+	$(HOSTCC_TEST) -std=gnu11 -O1 -Wall -Iruntime -o $@ tools/test_dispatch_reset.c runtime/dispatch.c -lpthread
+test-dispatch-reset: build/test_dispatch_reset
+	./build/test_dispatch_reset
+.PHONY: test-dispatch-reset
+
 # Unified Option Registry (runtime/ui/options_registry.h): shared option table & predicates, no GUI files
 build/test_options_registry: tools/test_options_registry.c runtime/ui/options_registry_core.c runtime/ui/options_registry.h \
                              runtime/settings.c runtime/settings.h

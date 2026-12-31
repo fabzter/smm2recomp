@@ -41,12 +41,17 @@ static void unlock_queue(void) {
 // (one queue: count +0x78, capacity +0x70, head +0x74, entries of 16 at +0x68; the hook point is after the function's
 // prologue, mods/patches.py, before it reads the queue)
 
+static bool pure_virtual_looked;
 static uint64_t pure_virtual;  // __cxa_pure_virtual's guest address (0: not found)
 
+RT_ON_RESET(worker_guard_reset) {
+    pure_virtual_looked = false;
+    pure_virtual = 0;
+}
+
 static void worker_guard_check(Cpu *c) {
-    static bool looked;
-    if (!looked) {  // (the game's modules are loaded by the time it runs)
-        looked = true;
+    if (!pure_virtual_looked) {  // (the game's modules are loaded by the time it runs)
+        pure_virtual_looked = true;
         pure_virtual = loader_find_symbol("__cxa_pure_virtual");
         LOG("[mod] worker guard: __cxa_pure_virtual at %#llx\n", (unsigned long long)pure_virtual);
     }

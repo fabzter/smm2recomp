@@ -13,15 +13,6 @@
 
 #include "../hle.h"
 
-uint64_t loader_find_symbol(const char *name);
-void guest_call(Cpu *c, uint64_t addr);
-
-static uint64_t orig(const char *name, uint64_t *cache) {
-    if (!*cache) *cache = loader_find_symbol(name);
-    if (!*cache) FATAL("heaps: no SDK implementation of %s\n", name);
-    return *cache;
-}
-
 static void fail_once(const char *what, uint64_t lr, uint64_t size) {
     static uint64_t seen[64];
     static int n;
@@ -32,9 +23,8 @@ static void fail_once(const char *what, uint64_t lr, uint64_t size) {
 
 #define CALL(sym)                                    \
     do {                                             \
-        static uint64_t a_;                          \
         uint64_t lr_ = c->x[30];                     \
-        guest_call(c, orig(sym, &a_));               \
+        guest_call(c, guest_sym(sym));               \
         c->x[30] = lr_;                              \
     } while (0)
 

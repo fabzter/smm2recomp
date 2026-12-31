@@ -526,8 +526,7 @@ static void dec_start(Cpu *c) {
 // signalling here and clear what is still set.
 static void dec_stop(Cpu *c) {
     Decoder *d = self_state(c);
-    static uint64_t clear_event;
-    if (!clear_event) clear_event = guest_sym("_ZN2nn2os10ClearEventEPNS0_9EventTypeE");
+    uint64_t clear_event = guest_sym("_ZN2nn2os10ClearEventEPNS0_9EventTypeE");
     pthread_mutex_lock(&d->lock);
     if (!d->stopped) {
         d->stopped = true;

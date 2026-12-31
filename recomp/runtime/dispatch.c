@@ -94,19 +94,31 @@ static void hle_unimplemented(Cpu *c) {
     c->x[0] = 0;
 }
 
+// small cache: callers pass string literals, so pointer identity is a good key (cleared on reboot / game switch)
+static struct { const char *name; uint64_t addr; } g_sym_cache[64];
+static pthread_mutex_t g_sym_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t (*g_byhost)[2];  // {host address, guest address}, sorted by host address
+static uint64_t g_byhost_n;
+
+RT_ON_RESET(dispatch_cache_reset) {
+    pthread_mutex_lock(&g_sym_lock);
+    memset(g_sym_cache, 0, sizeof g_sym_cache);
+    pthread_mutex_unlock(&g_sym_lock);
+    free(g_byhost);
+    g_byhost = NULL;
+    g_byhost_n = 0;
+}
+
 uint64_t guest_sym(const char *name) {
-    // small cache: callers pass string literals, so pointer identity is a good key
-    static struct { const char *name; uint64_t addr; } cache[64];
-    static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
-    pthread_mutex_lock(&m);
-    for (int i = 0; i < 64 && cache[i].name; i++)
-        if (cache[i].name == name) { uint64_t a = cache[i].addr; pthread_mutex_unlock(&m); return a; }
-    pthread_mutex_unlock(&m);
+    pthread_mutex_lock(&g_sym_lock);
+    for (int i = 0; i < 64 && g_sym_cache[i].name; i++)
+        if (g_sym_cache[i].name == name) { uint64_t a = g_sym_cache[i].addr; pthread_mutex_unlock(&g_sym_lock); return a; }
+    pthread_mutex_unlock(&g_sym_lock);
     uint64_t a = loader_find_symbol(name);
     if (!a) FATAL("guest symbol %s not found\n", name);
-    pthread_mutex_lock(&m);
-    for (int i = 0; i < 64; i++) if (!cache[i].name) { cache[i].name = name; cache[i].addr = a; break; }
-    pthread_mutex_unlock(&m);
+    pthread_mutex_lock(&g_sym_lock);
+    for (int i = 0; i < 64; i++) if (!g_sym_cache[i].name) { g_sym_cache[i].name = name; g_sym_cache[i].addr = a; break; }
+    pthread_mutex_unlock(&g_sym_lock);
     return a;
 }
 
@@ -203,10 +215,8 @@ static int cmp_host(const void *a, const void *b) {
     return x < y ? -1 : x > y;
 }
 const char *rt_host_fn_name(uint64_t pc, uint64_t *offset) {
-    static uint64_t (*byhost)[2];  // {host address, guest address}, sorted by host address
-    static uint64_t n;
     static __thread char name[32];
-    if (!byhost) {
+    if (!g_byhost) {
         uint64_t total = tables[0].count + tables[1].count, k = 0;
         uint64_t (*v)[2] = malloc(total * sizeof *v);
         if (!v) return NULL;
@@ -216,18 +226,18 @@ const char *rt_host_fn_name(uint64_t pc, uint64_t *offset) {
                 v[k++][1] = tables[t].addrs[i];
             }
         qsort(v, k, sizeof *v, cmp_host);
-        n = k;
-        byhost = v;
+        g_byhost_n = k;
+        g_byhost = v;
     }
-    uint64_t lo = 0, hi = n;  // last entry with host address <= pc
+    uint64_t lo = 0, hi = g_byhost_n;  // last entry with host address <= pc
     while (lo < hi) {
         uint64_t mid = (lo + hi) / 2;
-        if (byhost[mid][0] <= pc) lo = mid + 1;
+        if (g_byhost[mid][0] <= pc) lo = mid + 1;
         else hi = mid;
     }
-    if (!lo || pc - byhost[lo - 1][0] > 0x100000) return NULL;
-    snprintf(name, sizeof name, "f_%llx", (unsigned long long)byhost[lo - 1][1]);
-    if (offset) *offset = pc - byhost[lo - 1][0];
+    if (!lo || pc - g_byhost[lo - 1][0] > 0x100000) return NULL;
+    snprintf(name, sizeof name, "f_%llx", (unsigned long long)g_byhost[lo - 1][1]);
+    if (offset) *offset = pc - g_byhost[lo - 1][0];
     return name;
 }
 
