@@ -232,6 +232,9 @@ extern "C" bool launcher_needed(const char *root, bool asked) {
     if (getenv("RECOMP_NO_LAUNCHER") && atoi(getenv("RECOMP_NO_LAUNCHER"))) return false;
     if (getenv("LARECOMP_REBOOT_AT")) asked = false;  // (reboot tests: straight back into the game, as before)
     if (asked || getenv("RECOMP_LAUNCHER_AUTO")) return true;
+    if (rt_is_sm35())
+        return !(sm35_files_ok(root) && gamelib_present_for(GAME_KIND_SM35, root) &&
+                 (sm35_sysdata_ok() || rt_dev_mode()));
     // (a source checkout started in its data folder: its own fonts or none, as before)
     return !game_files_ok(root) || !gamelib_present_for(GAME_KIND_SMM2, root) || (!fonts_ok() && !rt_dev_mode());
 }
@@ -616,10 +619,23 @@ static void *sm35_check_thread(void *arg) {
     g_sm35_check_proc = p;
     pthread_mutex_unlock(&g_sm35_lock);
 
-    int rc = plat_proc_wait(p, true);
-    pthread_mutex_lock(&g_sm35_lock);
-    if (g_sm35_check_proc == p) g_sm35_check_proc = 0;
-    pthread_mutex_unlock(&g_sm35_lock);
+    int rc = -1;
+    for (;;) {
+        pthread_mutex_lock(&g_sm35_lock);
+        if (g_sm35_check_proc != p) {
+            pthread_mutex_unlock(&g_sm35_lock);
+            remove(log.c_str());
+            return NULL;
+        }
+        rc = plat_proc_wait(p, false);
+        if (rc >= 0) {
+            g_sm35_check_proc = 0;
+            pthread_mutex_unlock(&g_sm35_lock);
+            break;
+        }
+        pthread_mutex_unlock(&g_sm35_lock);
+        SDL_Delay(25);
+    }
 
     std::string out = read_text(log);
     remove(log.c_str());
@@ -661,7 +677,10 @@ static void *sm35_check_thread(void *arg) {
 
 static void sm35_check_update(bool force) {
     if (g_cfg.sm35.empty()) {
-        if (!g_sm35_check_key.empty() || g_sm35_check_state != SM35_CHK_IDLE) {
+        pthread_mutex_lock(&g_sm35_lock);
+        bool need_reset = !g_sm35_check_key.empty() || g_sm35_check_state != SM35_CHK_IDLE;
+        pthread_mutex_unlock(&g_sm35_lock);
+        if (need_reset) {
             sm35_check_cancel();
             pthread_mutex_lock(&g_sm35_lock);
             g_sm35_check_key.clear();
@@ -672,7 +691,10 @@ static void sm35_check_update(bool force) {
         return;
     }
     std::string key = sm35_sources_key();
-    if (!force && key == g_sm35_check_key) return;
+    pthread_mutex_lock(&g_sm35_lock);
+    bool unchanged = !force && key == g_sm35_check_key;
+    pthread_mutex_unlock(&g_sm35_lock);
+    if (unchanged) return;
     sm35_check_cancel();
     uint64_t gen = g_sm35_check_gen.load();
     pthread_mutex_lock(&g_sm35_lock);
@@ -825,8 +847,11 @@ static void *job_thread(void *) {
     bool need_sm35_files = !g_cfg.sm35.empty() && (!sm35_in_place || sm35_stamp_changed(sm35_root));
     bool need_sm35_build = (!g_cfg.sm35.empty() || sm35_in_place) && !gamelib_present_for(GAME_KIND_SM35, sm35_root.c_str());
     bool do_sm35 = need_sm35_files || need_sm35_build;
-    if ((need_files || need_fonts || need_sm35_files) && !find_tools(t, why)) {
-        fail(need_files ? 0 : need_fonts ? 1 : 3, "The setup tools aren't there (" + why + ")",
+    bool need_sm35_sysdata = do_sm35 && !sm35_sysdata_ok();
+    bool have_sysdata_inputs = check_keys(g_cfg.keys).ok && check_firmware(g_cfg.firmware).ok;
+    bool run_sysdata = need_fonts || (need_sm35_sysdata && have_sysdata_inputs);
+    if ((need_files || run_sysdata || need_sm35_files) && !find_tools(t, why)) {
+        fail(need_files ? 0 : run_sysdata ? 1 : 3, "The setup tools aren't there (" + why + ")",
              "Download " GAME_TITLE " again and unpack all of it.");
         return NULL;
     }
@@ -855,7 +880,7 @@ static void *job_thread(void *) {
     g_progress = 0.2f;
 
     // 2. fonts and system data
-    if (need_fonts) {
+    if (run_sysdata) {
         set_step(1, RUNNING);
         LOG("[launcher] copying the fonts and system data from the firmware\n");
         std::vector<std::string> a = {t.python, t.sysdata, "--firmware", g_cfg.firmware, "--keys", g_cfg.keys,
@@ -866,9 +891,15 @@ static void *job_thread(void *) {
             fail(1, "The fonts weren't copied", "Check the firmware folder and prod.keys.", logs + SEP "sysdata.log");
             return NULL;
         }
+        if (need_sm35_sysdata && !dir_nonempty(SYS_NGWORD2)) {
+            fail(1, "System data 0100000000000823 (NgWord2) wasn't copied from the firmware",
+                 "Super Mario Bros. 35 requires sysdata/0100000000000823. Check that your firmware folder is complete.",
+                 logs + SEP "sysdata.log");
+            return NULL;
+        }
         set_step(1, DONE, "shared fonts and system data copied");
     } else {
-        set_step(1, SKIPPED, "already there");
+        set_step(1, SKIPPED, need_sm35_sysdata ? "skipped (needs prod.keys and firmware in card 2)" : "already there");
     }
     g_progress = 0.25f;
 
@@ -915,8 +946,15 @@ static void *job_thread(void *) {
             set_step(3, RUNNING, "Extracting Super Mario Bros. 35...");
             LOG("[launcher] setting up SM35 from %zu source(s)\n", g_cfg.sm35.size());
             std::vector<std::string> a = {t.python, t.sm35_setup};
+            int n_sources = 0;
             for (auto &src : g_cfg.sm35)
-                if (check_sm35_source(src).ok) a.push_back("--source"), a.push_back(src);
+                if (check_sm35_source(src).ok) a.push_back("--source"), a.push_back(src), n_sources++;
+            if (n_sources == 0) {
+                fail(3, "None of the selected Super Mario Bros. 35 paths can be used",
+                     "Choose valid base + 1.0.2 update NSP/XCI files or extracted ExeFS/RomFS folders in card 4, "
+                     "or remove them.");
+                return NULL;
+            }
             if (!g_cfg.keys.empty()) a.push_back("--keys"), a.push_back(g_cfg.keys);
             if (!t.hactool.empty()) a.push_back("--hactool"), a.push_back(t.hactool);
             a.push_back("--out"), a.push_back(sm35_root);
@@ -929,9 +967,17 @@ static void *job_thread(void *) {
         }
         // Zero duplication: verify shared fonts/ and sysdata/0100000000000823 from step 2 already exist.
         if (!sm35_sysdata_ok()) {
-            fail(3, "Shared fonts or system data (0100000000000823) are missing",
-                 "Super Mario Bros. 35 shares fonts/ and sysdata/0100000000000823 with Super Mario Maker 2. "
-                 "Choose complete firmware and prod.keys in card 2 and run setup again.");
+            bool miss_fonts = !fonts_ok(), miss_ng = !dir_nonempty(SYS_NGWORD2);
+            std::string missing = (miss_fonts && miss_ng) ? "shared fonts/ and sysdata/0100000000000823"
+                                  : miss_fonts            ? "shared fonts/"
+                                                          : "sysdata/0100000000000823";
+            bool keys_ok = check_keys(g_cfg.keys).ok, fw_ok = check_firmware(g_cfg.firmware).ok;
+            std::string hint = (!keys_ok && !fw_ok)
+                                   ? "Select prod.keys and your firmware folder in card 2 and run setup again."
+                               : !keys_ok ? "Select a valid prod.keys in card 2 and run setup again."
+                               : !fw_ok   ? "Select a valid firmware folder in card 2 and run setup again."
+                                          : "Check that your firmware folder in card 2 includes the missing system data.";
+            fail(3, "Missing " + missing + " required by Super Mario Bros. 35", hint);
             return NULL;
         }
         if (!gamelib_present_for(GAME_KIND_SM35, sm35_root.c_str())) {
