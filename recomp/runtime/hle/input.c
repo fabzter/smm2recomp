@@ -20,6 +20,8 @@
 #include "stick_deadzone.h"
 #include "pad_order.h"
 
+extern bool game_stick_as_dpad(void);
+
 enum {
     BTN_A = 0, BTN_B, BTN_X, BTN_Y, BTN_LSTICK, BTN_RSTICK, BTN_L, BTN_R, BTN_ZL, BTN_ZR, BTN_PLUS, BTN_MINUS,
     BTN_LEFT, BTN_UP, BTN_RIGHT, BTN_DOWN
@@ -955,6 +957,7 @@ static void fill_state(Cpu *c, uint8_t *s, uint32_t id, bool single) {
         if (ry > 16000) b |= 1ull << 21;
         if (rx > 16000) b |= 1ull << 22;
         if (ry < -16000) b |= 1ull << 23;
+        if (game_stick_as_dpad()) b |= (b >> 16 & 1) << BTN_LEFT | (b >> 17 & 1) << BTN_UP | (b >> 18 & 1) << BTN_RIGHT | (b >> 19 & 1) << BTN_DOWN;
         *(uint64_t *)(s + 8) = b;
         *(int32_t *)(s + 16) = lx, *(int32_t *)(s + 20) = ly, *(int32_t *)(s + 24) = rx, *(int32_t *)(s + 28) = ry;
         *(uint32_t *)(s + 32) = 1;  // IsConnected
@@ -986,6 +989,7 @@ static void fill_state(Cpu *c, uint8_t *s, uint32_t id, bool single) {
         if (ry > 16000) b |= 1ull << 21;
         if (rx > 16000) b |= 1ull << 22;
         if (ry < -16000) b |= 1ull << 23;
+        if (game_stick_as_dpad()) b |= (b >> 16 & 1) << BTN_LEFT | (b >> 17 & 1) << BTN_UP | (b >> 18 & 1) << BTN_RIGHT | (b >> 19 & 1) << BTN_DOWN;
         *(uint64_t *)(s + 8) = b;
         *(int32_t *)(s + 16) = lx, *(int32_t *)(s + 20) = ly, *(int32_t *)(s + 24) = rx, *(int32_t *)(s + 28) = ry;
         *(uint32_t *)(s + 32) = 1;  // IsConnected
@@ -1092,6 +1096,8 @@ static void fill_state(Cpu *c, uint8_t *s, uint32_t id, bool single) {
     if (ry > 16000) b |= 1ull << 21;
     if (rx > 16000) b |= 1ull << 22;
     if (ry < -16000) b |= 1ull << 23;
+    // a game that moves by the d-pad alone (game_stick_as_dpad): the left stick presses it too, 8-way
+    if (game_stick_as_dpad()) b |= (b >> 16 & 1) << BTN_LEFT | (b >> 17 & 1) << BTN_UP | (b >> 18 & 1) << BTN_RIGHT | (b >> 19 & 1) << BTN_DOWN;
     {   // the pause menu's companion slot (runtime/hle/pets.c) takes the d-pad / sticks / A while the cursor is on it
         extern uint64_t pets_menu_input(uint64_t b, int32_t st[4]);
         int32_t st[4] = {lx, ly, rx, ry};

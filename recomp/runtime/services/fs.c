@@ -678,11 +678,21 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     }
 }
 
+bool g_game_swapped;
+
 static Service *open_host_fs(const char *sub) {
     HostFs *fs = calloc(1, sizeof *fs);
     g_save_dir = rt_active_game()->save_dir;
-    if (getenv("LARECOMP_SAVE_DIR")) g_save_dir = getenv("LARECOMP_SAVE_DIR");  // test runs use a scratch copy
-    else if (mods_dir()) {  // a mod has its own save slots
+    const char *env_save = getenv("LARECOMP_SAVE_DIR");
+    if (env_save && *env_save) {  // test runs use a scratch copy; isolate per game after hot-swap
+        if (g_game_swapped) {
+            static char swap_save[1024];
+            snprintf(swap_save, sizeof swap_save, "%s/%s", env_save, rt_active_game()->id);
+            g_save_dir = swap_save;
+        } else {
+            g_save_dir = env_save;
+        }
+    } else if (mods_dir()) {  // a mod has its own save slots
         static char seed_save[600];
         snprintf(seed_save, sizeof seed_save, "%s/save", mods_dir());
         g_save_dir = seed_save;

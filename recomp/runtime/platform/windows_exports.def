@@ -15,3 +15,8 @@ native_view_after
 smm2_relax_ok
 smm2_ocw_header
 guest_call_orig
+rt_jb_slot
+rt_course_open
+rt_practice_offline
+rt_spectate_frame
+rt_watch_choose

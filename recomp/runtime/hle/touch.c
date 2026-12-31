@@ -198,3 +198,13 @@ HLE_FUNC("_ZN2nn3hid21InitializeTouchScreenEv", hid_touch_init) { (void)c; LOG("
 HLE_FUNC("_ZN2nn3hid19GetTouchScreenStateILm1EEEvPNS0_16TouchScreenStateIXT_EEE", hid_touch_state1) { fill_touch(c, 1); }
 HLE_FUNC("_ZN2nn3hid19GetTouchScreenStateILm5EEEvPNS0_16TouchScreenStateIXT_EEE", hid_touch_state5) { fill_touch(c, 5); }
 HLE_FUNC("_ZN2nn3hid19GetTouchScreenStateILm16EEEvPNS0_16TouchScreenStateIXT_EEE", hid_touch_state16) { fill_touch(c, 16); }
+// GetTouchScreenStates<N>(TouchScreenState<N> *out, int count) -> how many it wrote, newest first: the newest sample
+// only (each call is one new sample, as above; Super Mario Bros. 35 reads them this way).
+static void fill_touch_states(Cpu *c, int n) {
+    int count = (int)c->x[1];
+    if (count < 1) { c->x[0] = 0; return; }
+    fill_touch(c, n);
+    c->x[0] = 1;
+}
+HLE_FUNC("_ZN2nn3hid20GetTouchScreenStatesILm1EEEiPNS0_16TouchScreenStateIXT_EEEi", hid_touch_states1) { fill_touch_states(c, 1); }
+HLE_FUNC("_ZN2nn3hid20GetTouchScreenStatesILm16EEEiPNS0_16TouchScreenStateIXT_EEEi", hid_touch_states16) { fill_touch_states(c, 16); }

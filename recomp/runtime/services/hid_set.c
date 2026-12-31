@@ -54,6 +54,22 @@ SERVICE("hid", hid) {
 
 SERVICE("hid:sys", hid_sys) { (void)s; (void)req; resp_size(resp, 0x10); }
 
+// irs: the Joy-Con IR camera. No camera is ever connected: its shared memory stays zero (each device's status: none),
+// which the SDK reads as an unavailable camera. (Super Mario Bros. 35 initialises it at start-up.)
+static uint32_t irs_shmem_handle;
+RT_ON_RESET(irs_reset) { irs_shmem_handle = 0; }
+SERVICE("irs", irs) {
+    (void)s;
+    switch (req->cmd) {
+    case 304:  // GetIrsensorSharedMemoryHandle
+        if (!irs_shmem_handle) kernel_create_shared_memory(0x8000, NULL, &irs_shmem_handle);
+        resp->copy_handles[resp->ncopy++] = irs_shmem_handle;
+        break;
+    case 311: OUT(uint32_t, 0) = 0; resp_size(resp, 4); break;  // GetNpadIrCameraHandle (the npad id's camera: one)
+    default: break;  // Activate* / Stop* / Run*: accept
+    }
+}
+
 // ------------------------------------------------------------------ settings
 static const char *const languages[] = {"ja", "en-US", "fr", "de", "it", "es", "zh-CN", "ko", "nl",
                                          "pt", "ru", "zh-TW", "en-GB", "fr-CA", "es-419", "zh-Hans",

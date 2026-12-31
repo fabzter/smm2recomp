@@ -300,17 +300,14 @@ int main(int argc, char **argv) {
     static char arg_root[1024];
     bool has_cli_root = false;
     bool setup = false;  // --setup: the setup screen even when everything is there
-    GameKind initial_game = GAME_KIND_SMM2;
-    const char *env_game = getenv("RECOMP_GAME");
-    if (env_game && !strcmp(env_game, "sm35")) initial_game = GAME_KIND_SM35;
-    else if (env_game && !strcmp(env_game, "smm2")) initial_game = GAME_KIND_SMM2;
+    const char *cli_game = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--play")) continue;  // (no setup screen unless something is missing, as before)
         else if (!strcmp(argv[i], "--setup")) setup = true;
         else if (!strcmp(argv[i], "--game") && i + 1 < argc) {
             const char *g = argv[++i];
-            if (!strcmp(g, "sm35")) initial_game = GAME_KIND_SM35;
-            else if (!strcmp(g, "smm2")) initial_game = GAME_KIND_SMM2;
+            if (!strcmp(g, "sm35")) cli_game = "sm35";
+            else if (!strcmp(g, "smm2")) cli_game = "smm2";
             else { fprintf(stderr, "unknown game '%s' (expected smm2 or sm35)\n", g); return 1; }
         } else if (!strcmp(argv[i], "--game")) {
             fprintf(stderr, "--game requires smm2 or sm35\n");
@@ -322,8 +319,6 @@ int main(int argc, char **argv) {
     }
     rt_gamelib_present_fn = gamelib_present_for;
     rt_game_reboot_fn = rt_request_reboot;
-    rt_set_active_game(initial_game);
-    GameKind primary_game = initial_game;
     rt_paths_init();  // the data root becomes the working directory (runtime/paths.h)
     {   // tests on a device without a shell (iOS): recomp-test.env in the data root, KEY=value lines, sets the environment
         FILE *f = fopen("recomp-test.env", "r");
@@ -338,6 +333,11 @@ int main(int argc, char **argv) {
         }
         if (f) fclose(f);
     }
+    const char *pick_game = cli_game ? cli_game : getenv("RECOMP_GAME");
+    GameKind initial_game = (pick_game && !strcmp(pick_game, "sm35")) ? GAME_KIND_SM35 : GAME_KIND_SMM2;
+    rt_set_active_game(initial_game);
+    GameKind primary_game = initial_game;
+    extern bool g_game_swapped;
     // The setup screen (runtime/ui/launcher.mm): in place of the game until the player's files are set up, and after
     // Quit to Start Screen. Then the game boots in its window.
     extern bool launcher_needed(const char *root, bool asked);
@@ -354,6 +354,7 @@ int main(int argc, char **argv) {
 #ifndef RECOMP_HEADLESS
         { extern SDL_Window *ui_window(void); SDL_Window *w = ui_window(); if (w) SDL_SetWindowTitle(w, gd->title); }
 #endif
+        g_game_swapped = (gd->kind != primary_game);
         boot(boot_root);
         int kind = ui_run();  // window and input on the main thread; returns when a reboot is requested
         teardown();

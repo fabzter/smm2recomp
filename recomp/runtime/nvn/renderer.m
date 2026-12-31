@@ -19,6 +19,7 @@
 #include <SDL3/SDL_timer.h>
 
 #include "maxwell/shader.h"
+#include "bindless.h"
 #include "nvn.h"
 #include "renderer.h"
 #include "buildsync.h"
@@ -1112,6 +1113,7 @@ static int cbuf_base = 3, tex_base = 8;
     NSMutableArray *waiting;   // pipelines the prefetch scan asked for before the program was ready (@synchronized)
     uint64_t vs_code;
     uint8_t key_kind;          // (the compile-ahead's log) 0 the plain key, 1 integer inputs / targets, 2 mirror, 3 geometry
+    int bl_in;                 // bindless (ShaderInfo.uses_bindless): the vertex input the handles come from (0x80 + 16 n + 4 c)
 }
 @end
 @implementation Prog
@@ -2341,6 +2343,15 @@ static Prog *get_program(NvnProgram *p, ShaderKey *vkey, ShaderKey *fkey) {
             atomic_store(&pr->state, BUILD_FAILED);
             return nil;
         }
+        if (pr->fi->uses_bindless) {  // its handles: a vertex input the vertex shader passes through (maxwell/shader.h)
+            pr->bl_in = maxwell_vs_passthrough((const uint8_t *)(uintptr_t)p->stages[0].code_addr, vmax, (uint32_t)pr->fi->bl_attr);
+            if (pr->bl_in < 0x80 || pr->gi) {
+                LOG("[shader] FS %llx: bindless handles from varying %#x, not a vertex input passed through\n",
+                    p->stages[1].code_addr, pr->fi->bl_attr);
+                atomic_store(&pr->state, BUILD_FAILED);
+                return nil;
+            }
+        }
     }
     if (getenv("LARECOMP_SAVE_MSL")) {
         mkdir("build/msl", 0755);
@@ -2687,6 +2698,37 @@ static void resolve_feedback(Prog *pr) {
         }
 }
 
+// Bindless (maxwell/shader.h): the handles this draw's vertices carry, in the program's bindless slots; 0 = none
+static uint32_t bl_handles[BINDLESS_SLOTS];
+
+static int vformat_comp_bytes(MTLVertexFormat f) {
+    switch (f) {
+    case MTLVertexFormatUInt: case MTLVertexFormatUInt2: case MTLVertexFormatUInt3: case MTLVertexFormatUInt4:
+    case MTLVertexFormatInt: case MTLVertexFormatInt2: case MTLVertexFormatInt3: case MTLVertexFormatInt4:
+    case MTLVertexFormatFloat: case MTLVertexFormatFloat2: case MTLVertexFormatFloat3: case MTLVertexFormatFloat4:
+        return 4;
+    default: return 0;
+    }
+}
+
+// Collect the distinct handles in the draw's vertices (vertex input pr->bl_in) into bl_handles
+static void gather_bindless(CmdRec *r, bool indexed, Prog *pr) {
+    memset(bl_handles, 0, sizeof bl_handles);
+    int n = (pr->bl_in - 0x80) / 16, comp = (pr->bl_in & 15) / 4;
+    uint32_t a = n < st.nattrib ? st.attrib[n] : 0;
+    uint32_t fmt = a & 0xFF, stream = (a >> 8) & 0x1F, off = a >> 13;
+    static int warned, warned_over;
+    if (!fmt || stream >= 16 || vformat_comp_bytes(vertex_format(fmt)) != 4) {
+        if (!warned++) LOG("[bindless] handle attribute %d: format %#x not 32-bit (no textures)\n", n, fmt);
+        return;
+    }
+    BlStream bs = {(const uint8_t *)(uintptr_t)st.vbuf[stream].addr, st.vbuf[stream].size,
+                   stream < (uint32_t)st.nstream ? st.stream[stream][0] : 0, stream < (uint32_t)st.nstream ? st.stream[stream][1] : 0,
+                   off + 4u * (uint32_t)comp};
+    if (bindless_gather(r, indexed, &bs, bl_handles) && warned_over++ < 5)
+        LOG("[bindless] a draw uses more than %d textures: some drawn without\n", BINDLESS_SLOTS);
+}
+
 static void bind_textures(int stage, ShaderInfo *si) {
     if (stage == 1) draw_bottle = draw_heart = 0, draw_item_cursor = false;
     uint32_t swz[64][4];  // (the shader's channel swizzles: see renderer_swizzle_row)
@@ -2695,6 +2737,7 @@ static void bind_textures(int stage, ShaderInfo *si) {
         ShaderTexture *st_ = &si->tex[i];
         int slot = ((int)st_->handle_offset - 0x20) / 8;  // 64-bit handles from offset 0x20
         uint64_t h = (slot >= 0 && slot < 32) ? st.tex[stage][slot] : 0;
+        if (st_->bindless) slot = -1, h = st_->bindless_offset < BINDLESS_SLOTS ? bl_handles[st_->bindless_offset] : 0;
         id<MTLTexture> tex = nil;
         id<MTLSamplerState> smp = nil;
         uint32_t tic = h & 0xFFFFF, tsc = (uint32_t)(h >> 20) & 0xFFF;
@@ -3684,6 +3727,10 @@ static void draw(CmdRec *r, bool indexed) {
     if (pr->fi->uses_gmem) [enc setFragmentBuffer:g_guest_buffer offset:0 atIndex:GMEM_BUFFER_INDEX];
     void *enc_before_tex = (__bridge void *)enc;
     bind_textures(0, pr->vi);
+    if (pr->fi->uses_bindless) {
+        gather_bindless(r, indexed, pr);
+        [enc setFragmentBytes:bl_handles length:sizeof bl_handles atIndex:BINDLESS_TABLE_INDEX];
+    }
     bind_textures(1, pr->fi);
     if (g_debug_frame && enc_before_tex != (__bridge void *)enc) LOG("[draw] encoder changed while binding textures\n");
     extern bool pets_hide_item_cursor(void);  // (the cursor is on the companion card: runtime/hle/pets.c)

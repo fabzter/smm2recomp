@@ -20,6 +20,7 @@ GameModTrigger *mod_trigger_add(const GameModTrigger *t) {
 }
 
 int game_mod_triggers(const GameModTrigger **out) {
+    if (!rt_is_smm2()) { *out = NULL; return 0; }
     *out = g_n ? g_list : NULL;
     return g_n;
 }

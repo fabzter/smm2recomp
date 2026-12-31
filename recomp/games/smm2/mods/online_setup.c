@@ -191,6 +191,7 @@ bool online_setup_page_due(void) {
 }
 
 bool game_online_setup_due(void) {
+    if (!rt_is_smm2()) return false;
     bool due = online_setup_page_due();
     LOG("[mod] online setup: %s (online_setup=%s%s)\n", due ? "the page shows" : "not shown",
         g_mod.online_setup[0] ? g_mod.online_setup : "unset", os_existing_player(g_mod.ini_found, g_mod.online_setup) ?
@@ -239,6 +240,7 @@ static const char *source_words(const char *courses) {
 }
 
 bool game_online_setup(GameOnlineSetup *out) {
+    if (!rt_is_smm2()) return false;
     mod_settings_load();
     read_fields();
     // (again once its answer is two minutes old, while the page is open; only for a player who uses it)
@@ -368,6 +370,7 @@ void game_online_setup_later(bool never) {
 }
 
 int game_online_setup_rows(int choice, const GameModRow **out) {
+    if (!rt_is_smm2()) { *out = NULL; return 0; }
     static GameModRow rows[4];
     int n = 0;
     if (choice == OS_OCW) n = ocw_setup_rows(rows, 4);
@@ -404,6 +407,7 @@ static OsChoice svc_choice(int svc) {
     return svc == OSV_OCW ? OS_OCW : svc == OSV_SERVER ? OS_SERVER : svc == OSV_TGRCODE ? OS_TGRCODE : OS_COUNT;
 }
 void game_online_service_choose(int service, char *note, unsigned long cap) {
+    if (!rt_is_smm2()) { if (cap) note[0] = 0; return; }
     if (service < 0 || service >= g_svc_n) return;
     int svc = g_svc[service];
     if (svc_choice(svc) != OS_COUNT) { game_online_setup_choose(svc_choice(svc), note, cap); return; }
@@ -414,6 +418,7 @@ void game_online_service_choose(int service, char *note, unsigned long cap) {
 }
 int game_online_service_rows(int service, const GameModRow **out) {
     *out = NULL;
+    if (!rt_is_smm2()) return 0;
     if (service < 0 || service >= g_svc_n || svc_choice(g_svc[service]) >= OS_PAGE_COUNT) return 0;
     return game_online_setup_rows(svc_choice(g_svc[service]), out);
 }

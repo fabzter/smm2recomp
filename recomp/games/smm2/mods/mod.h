@@ -10,7 +10,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "../../../runtime/game_registry.h"
 #include "../../../runtime/hle.h"
+
+// Every SMM2 mod override is tagged GAME_KIND_SMM2 (even from __attribute__((constructor)) before main parses --game),
+// so it never intercepts a matching offset in Super Mario Bros. 35.
+#define hle_override(addr, fn, name) hle_override_for(GAME_KIND_SMM2, (addr), (fn), (name))
 
 #define MAIN_ADDR(off) (MAIN_BASE + (off))  // an offset in main -> its address (runtime/rt.h: moves on iOS devices)
 

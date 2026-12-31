@@ -11,7 +11,7 @@
 #include "rt.h"
 
 const char *mods_dir(void) {
-    const char *d = getenv("RECOMP_MOD_DIR");
+    const char *d = getenv(rt_is_sm35() ? "RECOMP_SM35_MOD_DIR" : "RECOMP_MOD_DIR");
     return d && *d ? d : NULL;
 }
 

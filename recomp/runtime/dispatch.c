@@ -18,10 +18,11 @@ typedef struct { const char *name; HostFn fn; } HleSlot;
 static HleSlot hle_slots[MAX_HLE];
 static int hle_count;
 
-// Overrides of recompiled guest functions (by address)
+// Overrides of recompiled guest functions (by game and address)
 #define MAX_OVERRIDE 1024
-static struct { uint64_t addr; HostFn fn; const char *name; } overrides[MAX_OVERRIDE];
+static struct { GameKind game; uint64_t addr; HostFn fn; const char *name; } overrides[MAX_OVERRIDE];
 static int override_count;
+static uint64_t g_dispatch_gen = 1;
 
 // Host implementations registered by name (runtime/hle/*.c fill this via HLE_FUNC)
 typedef struct { const char *name; HostFn fn; } HleImpl;
@@ -63,12 +64,17 @@ const char *hle_name_of(uint64_t addr) {
     return hle_slots[(addr - HLE_BASE) / 16].name;
 }
 
-void hle_override(uint64_t addr, HostFn fn, const char *name) {
+void hle_override_for(GameKind game, uint64_t addr, HostFn fn, const char *name) {
     if (override_count == MAX_OVERRIDE) FATAL("too many overrides\n");
+    overrides[override_count].game = game;
     overrides[override_count].addr = addr;
     overrides[override_count].fn = fn;
     overrides[override_count].name = name;
     override_count++;
+}
+
+void hle_override(uint64_t addr, HostFn fn, const char *name) {
+    hle_override_for(rt_active_game()->kind, addr, fn, name);
 }
 
 static __thread uint64_t unimpl_pc;
@@ -117,6 +123,7 @@ void dispatch_init(void) {  // (after gamelib_load)
     uint64_t nm = *g->main_count, ns = *g->sdk_count;
     tables[0] = (FnTable){g->main_addrs, g->main_fns, nm, g->main_addrs[0], g->main_addrs[nm - 1]};
     tables[1] = (FnTable){g->sdk_addrs, g->sdk_fns, ns, g->sdk_addrs[0], g->sdk_addrs[ns - 1]};
+    g_dispatch_gen++;
 }
 
 GuestFn dispatch_lookup(uint64_t addr) {
@@ -136,7 +143,7 @@ GuestFn dispatch_lookup(uint64_t addr) {
 
 // Small direct-mapped cache in front of the binary search
 #define DCACHE 4096
-static __thread struct { uint64_t addr; GuestFn fn; } dcache[DCACHE];
+static __thread struct { uint64_t addr, gen; GuestFn fn; } dcache[DCACHE];
 
 static GuestFn dispatch_slow(Cpu *c) {
     uint64_t pc = c->pc;
@@ -149,8 +156,9 @@ static GuestFn dispatch_slow(Cpu *c) {
             return hle_unimplemented;
         }
     }
+    GameKind cur = rt_active_game()->kind;
     for (int i = 0; i < override_count; i++)
-        if (overrides[i].addr == pc) return overrides[i].fn;
+        if (overrides[i].addr == pc && overrides[i].game == cur) return overrides[i].fn;
     GuestFn f = dispatch_lookup(pc);
     if (!f) {
         uint64_t off;
@@ -159,6 +167,7 @@ static GuestFn dispatch_slow(Cpu *c) {
     }
     unsigned h = (unsigned)(pc >> 2) & (DCACHE - 1);
     dcache[h].addr = pc;
+    dcache[h].gen = g_dispatch_gen;
     dcache[h].fn = f;
     return f;
 }
@@ -166,7 +175,7 @@ static GuestFn dispatch_slow(Cpu *c) {
 // Always tail-calls, so chains of indirect jumps don't grow the host stack.
 void rt_dispatch(Cpu *c) {
     unsigned h = (unsigned)(c->pc >> 2) & (DCACHE - 1);
-    GuestFn f = dcache[h].addr == c->pc ? dcache[h].fn : dispatch_slow(c);
+    GuestFn f = (dcache[h].addr == c->pc && dcache[h].gen == g_dispatch_gen) ? dcache[h].fn : dispatch_slow(c);
     __attribute__((musttail)) return f(c);
 }
 

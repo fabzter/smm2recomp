@@ -147,6 +147,7 @@ static void load(void) {
 }
 
 GameSetupCard *game_setup_card(void) {
+    if (!rt_is_smm2()) return NULL;
     if (!g_loaded) load();
     return &g_card;
 }

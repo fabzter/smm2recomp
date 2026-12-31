@@ -1,6 +1,7 @@
 #include <sys/mman.h>
 #include "../platform.h"
 #include "../game.h"
+#include "../game_registry.h"
 #include "paths.h"
 #include "settings.h"
 #include "ui/menu.h"
@@ -1808,7 +1809,7 @@ void ui_window_init(void) {
 #if TARGET_OS_IPHONE
     wflags |= SDL_WINDOW_FULLSCREEN | SDL_WINDOW_BORDERLESS;
 #endif
-    window = SDL_CreateWindow(GAME_TITLE, win_w, win_h, wflags);
+    window = SDL_CreateWindow(rt_active_game()->title, win_w, win_h, wflags);
     if (!window) FATAL("SDL_CreateWindow: %s\n", SDL_GetError());
     rt_window_icon(window);
     // the Fullscreen setting applies from the start screen on (not only once the game runs); test windows stay windows

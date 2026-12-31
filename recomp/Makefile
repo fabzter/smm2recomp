@@ -133,7 +133,7 @@ GEN_OBJ  := $(patsubst %.c,$(B)/obj/%.o,$(patsubst $(GEN)/%,%,$(GEN_SRC))) $(B)/
 RT_SRC   := $(wildcard runtime/*.c) $(wildcard runtime/hle/*.c) $(wildcard runtime/services/*.c) \
             $(wildcard runtime/nvn/*.c) $(wildcard runtime/nvn/maxwell/*.c) $(PLATFORM_SRC) \
             $(wildcard runtime/net/*.c) \
-            $(GAME_SRC)
+            $(GAME_SRC) $(if $(filter smm2,$(GAME)),$(wildcard games/sm35/*.c))
 ifeq ($(PLATFORM),windows)
 RT_SRC   += runtime/platform/windows_exports.c  # (what the game code DLL calls in the exe)
 endif
@@ -700,7 +700,7 @@ test-rumble-mix: build/test_rumble_mix
 .PHONY: test-rumble-mix
 
 # Runtime game registry (runtime/game_registry.h): descriptors, hook dispatch, and hot-swap state, no game files
-build/test_game_registry: tools/test_game_registry.c runtime/game_registry.c runtime/game_registry.h
+build/test_game_registry: tools/test_game_registry.c runtime/game_registry.c runtime/game_registry.h $(DUAL_GAMELIB_STAMP)
 	@mkdir -p build
 	$(HOSTCC_TEST) -std=gnu11 -O1 -Wall -Iruntime -DSMM2_GAMELIB_ID='"$(SMM2_GAMELIB_ID)"' -DSM35_GAMELIB_ID='"$(SM35_GAMELIB_ID)"' \
 	    -o $@ tools/test_game_registry.c runtime/game_registry.c
@@ -791,6 +791,14 @@ test-gamebuild-retry: build/test_gamebuild_retry
 	./build/test_gamebuild_retry
 .PHONY: test-gamebuild-retry
 
+# NVN bindless handle gathering (runtime/nvn/bindless.c), no game files
+build/test_bindless: tools/test_bindless.c runtime/nvn/bindless.c runtime/nvn/bindless.h runtime/nvn/maxwell/shader.h runtime/nvn/nvn.h
+	@mkdir -p build
+	$(HOSTCC_TEST) -std=gnu11 -O1 -Wall -Iruntime -Iruntime/nvn -o $@ tools/test_bindless.c runtime/nvn/bindless.c
+test-bindless: build/test_bindless
+	./build/test_bindless
+.PHONY: test-bindless
+
 # The texture-pool slots a texture knows, emptied when it is finalized (runtime/nvn/texpool_slots.h, #121), no game files
 build/test_texpool_slots: tools/test_texpool_slots.c runtime/nvn/texpool_slots.h
 	@mkdir -p build
@@ -835,9 +843,10 @@ test-smm1-dump: build/test_smm1_dump
 .PHONY: test-smm1-dump
 
 # guest_call gives the caller its x30 and pc back (runtime/dispatch.c on its own, #138), no game files
-build/test_guest_call: tools/test_guest_call.c runtime/dispatch.c runtime/rt.h runtime/hle.h runtime/cpu.h
+build/test_guest_call: tools/test_guest_call.c runtime/dispatch.c runtime/game_registry.c runtime/rt.h runtime/hle.h runtime/cpu.h
 	@mkdir -p build
-	$(HOSTCC_TEST) -std=gnu11 -O1 -Wall -Wno-unused-function -pthread -Iruntime -o $@ tools/test_guest_call.c runtime/dispatch.c
+	$(HOSTCC_TEST) -std=gnu11 -O1 -Wall -Wno-unused-function -pthread -Iruntime -DSMM2_GAMELIB_ID='"test"' -DSM35_GAMELIB_ID='"test"' \
+	    -o $@ tools/test_guest_call.c runtime/dispatch.c runtime/game_registry.c
 test-guest-call: build/test_guest_call
 	./build/test_guest_call
 .PHONY: test-guest-call

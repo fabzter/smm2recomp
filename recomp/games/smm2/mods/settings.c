@@ -78,7 +78,7 @@ static int settings_done;
 bool mod_settings_loaded(void) { return settings_done; }
 
 void mod_settings_load(void) {
-    if (settings_done) return;
+    if (!rt_is_smm2() || settings_done) return;
     settings_done = 1;
     snprintf(g_mod.server, sizeof g_mod.server, "http://127.0.0.1:8080");
     snprintf(g_mod.ruleset, sizeof g_mod.ruleset, "hundred");
@@ -276,6 +276,7 @@ void mod_server_ready(void) {
 // mod answers the 100 Mario part of Challenge Modes, unless challenge=service - or the built-in server it needs isn't
 // in this build (Android) or didn't start: then nothing of it, rather than 100 Mario's requests going to the service.
 static HyMode mode(void) {
+    if (!rt_is_smm2()) return (HyMode){0};
     mod_settings_load();
     HyMode m = hy_mode_split(net_backend(), g_mod.hundred, g_mod.course_world, g_mod.courses_set,
                              g_mod.challenge_service);
@@ -310,7 +311,9 @@ void mod_set_smm2_session(bool on) {
 
 // The system services report a connection while a mod answers the login (runtime/net/online.h; in hybrid the
 // backend's real connection does).
-bool net_pretend_online(void) { return mod_answers_login() || (getenv("RECOMP_PRETEND_ONLINE") && atoi(getenv("RECOMP_PRETEND_ONLINE"))); }
+bool net_pretend_online(void) {
+    return (rt_is_smm2() && mod_answers_login()) || (getenv("RECOMP_PRETEND_ONLINE") && atoi(getenv("RECOMP_PRETEND_ONLINE")));
+}
 
 // ---- the overlay menu's Mods tab (runtime/ui/menu.mm): one switch per SMM1 feature, kept in smm2mods.ini. Only
 // "100 Mario Challenge (SMM1)" so far (on: Course World's Endless Challenge button opens SMM1's 100 Mario Challenge;
@@ -453,6 +456,7 @@ static int group_of(const char *label) {
 }
 
 int game_mod_toggles(const GameModToggle **out) {
+    if (!rt_is_smm2()) { *out = NULL; return 0; }
     static GameModToggle flat[32], all[48];  // (each mod below is given the room that is left)
     const GameModToggle *own;
     int n = own_shown = mod_toggles(&own);
@@ -528,6 +532,7 @@ static const struct {
 };
 
 int game_mod_items(const GameModItem **out) {
+    if (!rt_is_smm2()) { *out = NULL; return 0; }
     static GameModItem items[48];
     const GameModToggle *t;
     int n = game_mod_toggles(&t), m = 0;  // (each mod's switch shows its value now)
@@ -550,6 +555,7 @@ int game_mod_items(const GameModItem **out) {
 
 // The non-switch rows of the same tab (runtime/game_hooks.c): OpenCourse World's section only, so far.
 int game_mod_rows(const GameModRow **out) {
+    if (!rt_is_smm2()) { *out = NULL; return 0; }
     static GameModRow all[8];
     int n = ocw_rows(all, (int)(sizeof all / sizeof *all));
     *out = n ? all : NULL;
@@ -583,4 +589,4 @@ __attribute__((constructor)) static void mods_start(void) {
     bridge_register();
 }
 
-int game_gamebanana_id(void) { return 7348; }  // (Super Mario Maker 2 on GameBanana: runtime/gamebanana.h)
+int game_gamebanana_id(void) { return rt_is_smm2() ? 7348 : 0; }  // (Super Mario Maker 2 on GameBanana: runtime/gamebanana.h)

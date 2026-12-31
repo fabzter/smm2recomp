@@ -173,7 +173,7 @@ static void apply_pending(void) {
 
 // ---- the rows (runtime/game_rows.h)
 bool game_course_pack(GameCoursePack *out) {
-    if (!pack_built()) return false;
+    if (!rt_is_smm2() || !pack_built()) return false;
     mod_settings_load();
     static char labels[SR_PACK_SIZES][64], status[160], desc[900], supply[96], supply_desc[600];
     static const char *names[SR_PACK_SIZES];
@@ -280,6 +280,7 @@ bool game_course_pack(GameCoursePack *out) {
 // ---- 100 Mario's course source: SMM2 courses / the SMM1 archive / Mix (smm1_courses=; supply_rules.h SR_SMM1_*). The
 // hub takes it when it starts (one per process: settings.c start_builtin_server), so a change waits for the next start.
 bool game_course_source(GameCourseSource *out) {
+    if (!rt_is_smm2()) return false;
     static const char *const choices[] = SR_SMM1_CHOICES;
     static char status[160], status_desc[600];
     mod_settings_load();
@@ -321,7 +322,7 @@ void game_course_source_set(int use) {
 }
 
 void game_course_pack_set(int size, int use) {
-    if (!pack_built()) return;
+    if (!rt_is_smm2() || !pack_built()) return;
     mod_settings_load();
     pthread_mutex_lock(&g_lock);
     g_armed = false;
@@ -343,7 +344,7 @@ void game_course_pack_set(int size, int use) {
 }
 
 void game_course_pack_download(bool start) {
-    if (!pack_built()) return;
+    if (!rt_is_smm2() || !pack_built()) return;
     mod_settings_load();
     pthread_mutex_lock(&g_lock);
     g_armed = false;
@@ -368,7 +369,7 @@ void game_course_pack_download(bool start) {
 }
 
 void game_course_pack_delete(void) {
-    if (!pack_built()) return;
+    if (!rt_is_smm2() || !pack_built()) return;
     mod_settings_load();
     pthread_mutex_lock(&g_lock);
     if (!g_armed || now_ms() - g_armed_at > ARMED_MS) {
@@ -535,7 +536,7 @@ void course_pack_settings_loaded(void) {
 #ifndef COURSE_PACK_TEST
     static pthread_mutex_t once = PTHREAD_MUTEX_INITIALIZER;
     static bool started;
-    if (!pack_built()) return;
+    if (!rt_is_smm2() || !pack_built()) return;
     pthread_mutex_lock(&once);
     pthread_t t;
     if (!started && pthread_create(&t, NULL, watch_thread, NULL) == 0) started = true, pthread_detach(t);

@@ -20,7 +20,7 @@ from unicorn import arm64_const as A
 
 from analyze import eh_frame_functions
 from lifter import Insn, Lifter, Unsupported, bits, emit_asm_batch, hx, sext
-from nso import Nso, R_AARCH64_RELATIVE
+from nso import Nso, R_AARCH64_JUMP_SLOT, R_AARCH64_RELATIVE
 
 SCRATCH_MEM = 0x7300000000
 HUGE_SWITCH_FN = 16000  # instructions (see emit_function)
@@ -52,6 +52,30 @@ class Module:
         self.cache = {}
         self.stats = Counter()
         self.mu = None
+        self.setjmp_at = self.setjmp_targets()
+
+    SETJMP_NAMES = ('setjmp', '_setjmp', '__setjmp')
+
+    def setjmp_targets(self):
+        """Addresses a `bl` reaches setjmp at: the module's own setjmp, and the PLT stubs of an imported one (adrp x16 ;
+        ldr x17, [x16, #lo] ; add x16, x16, #lo ; br x17, loading the GOT slot of its JUMP_SLOT relocation)."""
+        n, b = self.nso, self.base
+        out = {b + v for name, info, sh, v, size in n.syms if sh and name in self.SETJMP_NAMES}
+        slots = {off for off, typ, si, add in n.relocs
+                 if typ == R_AARCH64_JUMP_SLOT and n.syms[si][0] in self.SETJMP_NAMES and not n.syms[si][2]}
+        if slots:
+            for i in range(len(self.words) - 3):
+                w0, w1, w3 = self.words[i], self.words[i + 1], self.words[i + 3]
+                if (w0 & 0x9F00001F) != 0x90000010 or (w1 & 0xFFC003FF) != 0xF9400211 or w3 != 0xD61F0220:
+                    continue
+                pc = self.lo + i * 4
+                imm = ((w0 >> 5) & 0x7FFFF) << 2 | ((w0 >> 29) & 3)
+                if imm & (1 << 20):
+                    imm -= 1 << 21
+                got = (pc & ~0xFFF) + (imm << 12) + ((w1 >> 10) & 0xFFF) * 8 - b
+                if got in slots:
+                    out.add(pc)
+        return out
 
     def in_text(self, a):
         return self.lo <= a < self.hi and a % 4 == 0
@@ -420,11 +444,15 @@ class Module:
                 out.append(f'    if ({ins.cond}) {{ {jump(ins.target)} }}')
             elif k == 'bl':
                 t = ins.target
+                # a call to setjmp also takes a host setjmp, which the guest's longjmp comes back to (cpu.h rt_jb_slot)
+                sj = 'if (!setjmp(*rt_jb_slot(c, c->x[0]))) ' if t in self.setjmp_at else ''
                 if self.in_text(t):
                     refs.add(t)
-                    out.append(f'    c->x[30] = {hx(a + 4)}; {fname(t)}(c);')
+                    out.append(f'    c->x[30] = {hx(a + 4)}; {sj}{fname(t)}(c);')
                 else:
-                    out.append(f'    c->x[30] = {hx(a + 4)}; c->pc = {hx(t)}; rt_dispatch(c);')
+                    out.append(f'    c->x[30] = {hx(a + 4)}; c->pc = {hx(t)}; {sj}rt_dispatch(c);')
+                if sj:
+                    self.stats['setjmp_calls'] += 1
             elif k == 'blr':
                 out.append(f'    c->pc = {ins.target}; c->x[30] = {hx(a + 4)}; rt_dispatch(c);')
             elif k == 'br':

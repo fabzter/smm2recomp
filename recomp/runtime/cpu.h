@@ -35,6 +35,11 @@ void rt_svc(Cpu *c, uint32_t imm, uint64_t pc);
 void rt_brk(Cpu *c, uint32_t imm, uint64_t pc) __attribute__((noreturn));
 void rt_udf(Cpu *c, uint64_t pc) __attribute__((noreturn));
 uint64_t rt_ticks(void);
+// setjmp in recompiled code (runtime/hle/setjmp.c): a call to the guest's setjmp also takes a host setjmp, in the
+// jmp_buf kept for that guest jmp_buf (keyed by its address), so the guest's longjmp can come back to the instruction
+// after the call. tools/gen.py emits `if (!setjmp(*rt_jb_slot(c, c->x[0]))) <the call>`.
+#include <setjmp.h>
+jmp_buf *rt_jb_slot(Cpu *c, uint64_t guest_buf);
 
 #if defined(__aarch64__)
 static inline uint64_t rt_get_fpcr(void) { uint64_t v; __asm__ volatile("mrs %0, fpcr" : "=r"(v)); return v; }

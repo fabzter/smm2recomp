@@ -1,6 +1,7 @@
 // Vulkan device, window, swapchain and presentation (counterpart of the window/present half of metal.m).
 #include <SDL3/SDL.h>
 #include "../../game.h"
+#include "../../game_registry.h"
 #include <SDL3/SDL_vulkan.h>
 #include <math.h>
 #include <pthread.h>
@@ -1156,7 +1157,7 @@ void ui_window_init(void) {
         if (scripted) SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
     }
     extern const char *bench_title(const char *title);  // (runtime/bench.c: in a benchmark's run, which run)
-    window = SDL_CreateWindow(bench_title(GAME_TITLE), win_w, win_h, wflags);
+    window = SDL_CreateWindow(bench_title(rt_active_game()->title), win_w, win_h, wflags);
     if (!window) FATAL("SDL_CreateWindow: %s\n", SDL_GetError());
     rt_window_icon(window);
     // the Fullscreen setting applies from the start screen on (not only once the game runs); test windows stay windows
