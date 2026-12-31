@@ -17,6 +17,7 @@ typedef enum {
 
 typedef struct GameHooks {
     void (*modules_loaded)(void);
+    void (*post_dispatch_init)(void);
     const char *(*romfs_overlay)(void);
     bool (*stick_as_dpad)(void);
     bool (*net_config)(const char *key, char *out, size_t cap);

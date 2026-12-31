@@ -17,6 +17,68 @@ static pthread_mutex_t g_srv_lk = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic bool g_stopping;
 static bool g_running;
 
+static pthread_mutex_t g_worker_lk = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_worker_cv = PTHREAD_COND_INITIALIZER;
+static int g_workers;
+
+static pthread_mutex_t g_client_lk = PTHREAD_MUTEX_INITIALIZER;
+static struct { bool used; hsock s; } g_clients[CONN_MAX];
+
+bool srv_is_stopping(void) { return atomic_load(&g_stopping); }
+
+void srv_worker_enter(void) {
+    pthread_mutex_lock(&g_worker_lk);
+    g_workers++;
+    pthread_mutex_unlock(&g_worker_lk);
+}
+
+void srv_worker_leave(void) {
+    pthread_mutex_lock(&g_worker_lk);
+    g_workers--;
+    if (g_workers <= 0) pthread_cond_broadcast(&g_worker_cv);
+    pthread_mutex_unlock(&g_worker_lk);
+}
+
+static bool srv_client_register(hsock s) {
+    pthread_mutex_lock(&g_client_lk);
+    for (int i = 0; i < CONN_MAX; i++) {
+        if (!g_clients[i].used) {
+            g_clients[i].used = true;
+            g_clients[i].s = s;
+            pthread_mutex_unlock(&g_client_lk);
+            return true;
+        }
+    }
+    pthread_mutex_unlock(&g_client_lk);
+    return false;
+}
+
+void srv_client_unregister(hsock s) {
+    pthread_mutex_lock(&g_client_lk);
+    for (int i = 0; i < CONN_MAX; i++) {
+        if (g_clients[i].used && g_clients[i].s == s) {
+            g_clients[i].used = false;
+            g_clients[i].s = BAD_SOCK;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_client_lk);
+}
+
+static void srv_client_shutdown_all(void) {
+    pthread_mutex_lock(&g_client_lk);
+    for (int i = 0; i < CONN_MAX; i++) {
+        if (g_clients[i].used) shutdown(g_clients[i].s, SHUT_BOTH);
+    }
+    pthread_mutex_unlock(&g_client_lk);
+}
+
+static void wait_workers_exit(void) {
+    pthread_mutex_lock(&g_worker_lk);
+    while (g_workers > 0) pthread_cond_wait(&g_worker_cv, &g_worker_lk);
+    pthread_mutex_unlock(&g_worker_lk);
+}
+
 typedef struct { hsock ls; bool relay; bool active; pthread_t thread; } Listener;
 static Listener g_listeners[2];
 
@@ -55,6 +117,7 @@ static void *conn_thread(void *arg) {
     else nex_conn_thread(a);
     address_give(ip);
     atomic_fetch_sub(&g_conns, 1);
+    srv_worker_leave();
     return NULL;
 }
 
@@ -98,16 +161,23 @@ static void *accept_thread(void *arg) {
             if (mono_ms() - said > 10000) said = mono_ms(), LOG("[server] %s has too many connections: new ones turned away\n", ip);
             continue;
         }
+        if (!srv_client_register(c)) {
+            sock_close(c);
+            address_give(ip);
+            atomic_fetch_sub(&g_conns, 1);
+            continue;
+        }
         Accepted *x = calloc(1, sizeof *x);
         x->s = c;
         snprintf(x->peer, sizeof x->peer, "%s:%u", ip, ntohs(a.sin_port));
         x->relay = l->relay;
+        srv_worker_enter();
         pthread_t t;
         pthread_attr_t at;
         pthread_attr_init(&at);
         pthread_attr_setstacksize(&at, 256 << 10);
         if (pthread_create(&t, &at, conn_thread, x) == 0) pthread_detach(t);
-        else sock_close(c), free(x), address_give(ip), atomic_fetch_sub(&g_conns, 1);
+        else srv_worker_leave(), srv_client_unregister(c), sock_close(c), free(x), address_give(ip), atomic_fetch_sub(&g_conns, 1);
         pthread_attr_destroy(&at);
     }
     return NULL;
@@ -216,6 +286,10 @@ void srv_stop(void) {
     }
     stop_listeners_locked();
     lobby_stop();
+    match_mark_all_over();
+    srv_client_shutdown_all();
+    wait_workers_exit();
+    match_clear_all();
     g_running = false;
     pthread_mutex_unlock(&g_srv_lk);
     LOG("[server] bros35-server stopped\n");

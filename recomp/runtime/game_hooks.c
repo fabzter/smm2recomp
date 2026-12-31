@@ -171,6 +171,11 @@ void game_modules_loaded(void) {
     if (h && h->modules_loaded) h->modules_loaded();
 }
 
+void game_post_dispatch_init(void) {
+    const GameHooks *h = rt_active_game()->hooks;
+    if (h && h->post_dispatch_init) h->post_dispatch_init();
+}
+
 // ---- the game network stack's settings (runtime/net/netcfg.h), when a game keeps them in its own settings: none
 bool game_net_config(const char *key, char *out, size_t cap) {
     const GameHooks *h = rt_active_game()->hooks;

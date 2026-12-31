@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../games/sm35/server/nexwire.h"
 #include "../games/sm35/server/server.h"
 #include "../games/sm35/sm35_backend.h"
 #include "../runtime/net/netcfg.h"
@@ -296,6 +297,118 @@ static void test_embedded_server_start_stop_restart(void) {
     printf("  ok test_embedded_server_start_stop_restart\n");
 }
 
+static void test_login_token_format(void) {
+    sm35_backend_init();
+    const char *id = sm35_player_id();
+    assert(id != NULL && strlen(id) == 32);
+    uint64_t expected_pid = pid_of_id(id);
+    assert(expected_pid != 0);
+
+    char tok[256], want[256];
+    uint64_t pid = 0;
+
+    // local_bots: wait=0, no players=1
+    assert(sm35_backend_select("local_bots"));
+    assert(sm35_net_id_token(tok, sizeof tok, &pid));
+    snprintf(want, sizeof want, "bros35-match;wait=0;id=%s", id);
+    assert(strcmp(tok, want) == 0);
+    assert(pid == expected_pid);
+
+    // bros35_public (Auto, wait=45)
+    assert(sm35_backend_select("bros35_public"));
+    sm35_backend_set_bot_policy(SM35_BOTS_AUTO);
+    sm35_backend_set_match_wait(45);
+    pid = 0;
+    assert(sm35_net_id_token(tok, sizeof tok, &pid));
+    snprintf(want, sizeof want, "bros35-match;wait=45;id=%s", id);
+    assert(strcmp(tok, want) == 0);
+    assert(pid == expected_pid);
+
+    // bros35_public (Players only, wait clamped to 300)
+    sm35_backend_set_bot_policy(SM35_BOTS_PLAYERS);
+    sm35_backend_set_match_wait(999);
+    pid = 0;
+    assert(sm35_net_id_token(tok, sizeof tok, &pid));
+    snprintf(want, sizeof want, "bros35-match;wait=300;id=%s;players=1", id);
+    assert(strcmp(tok, want) == 0);
+    assert(pid == expected_pid);
+
+    // community_nex: delegates to local JWT
+    assert(sm35_backend_select("community_nex"));
+    pid = 0;
+    assert(sm35_net_id_token(tok, sizeof tok, &pid));
+    assert(strcmp(tok, "test-local-jwt") == 0);
+    assert(pid == 0x1122334455667788ull);
+
+    sm35_backend_set_bot_policy(SM35_BOTS_AUTO);
+    sm35_backend_set_match_wait(30);
+    printf("  ok test_login_token_format\n");
+}
+
+static void test_embedded_server_drains_active_client(void) {
+    sm35_backend_init();
+    assert(sm35_backend_select("local_bots"));
+    sm35_backend_set_local_ports(0, 0);
+    assert(sm35_backend_boot());
+    uint16_t p1 = (uint16_t)g_cfg.port;
+    uint16_t r1 = (uint16_t)g_cfg.relay_port;
+
+    // Keep an idle TCP client connected so conn_thread blocks inside recv() waiting for HTTP upgrade.
+    int cli = socket(AF_INET, SOCK_STREAM, 0);
+    assert(cli >= 0);
+    struct sockaddr_in a = {0};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(p1);
+    a.sin_addr.s_addr = htonl(0x7F000001u);
+    assert(connect(cli, (struct sockaddr *)&a, sizeof a) == 0);
+    usleep(30000);
+
+    // Shutdown must wake/close the client socket and drain conn_thread promptly.
+    sm35_backend_shutdown();
+    char b = 0;
+    ssize_t n = recv(cli, &b, 1, 0);
+    assert(n <= 0);
+    close(cli);
+
+    // Restart cleanly on the exact same ports.
+    sm35_backend_set_local_ports(p1, r1);
+    assert(sm35_backend_boot());
+    assert(tcp_can_connect_loopback(p1));
+    assert(tcp_can_connect_loopback(r1));
+    sm35_backend_shutdown();
+    printf("  ok test_embedded_server_drains_active_client\n");
+}
+
+static void test_nexwire_ws_length_bounds(void) {
+    static const uint8_t kWrap[10] = {0x82, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    static const uint8_t kMsb[10]  = {0x82, 0x7F, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01};
+    static const uint8_t kBig[10]  = {0x82, 0x7F, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01};
+    const uint8_t *bad[] = {kWrap, kMsb, kBig};
+    for (size_t i = 0; i < 3; i++) {
+        WsReader r;
+        ws_reader_init(&r, false);
+        ws_reader_feed(&r, bad[i], 10);
+        int op = 0;
+        const uint8_t *d = NULL;
+        size_t n = 0;
+        assert(!ws_reader_next(&r, &op, &d, &n));
+        ws_reader_free(&r);
+    }
+
+    // Valid masked 2-byte binary frame ("hi").
+    uint8_t valid[8] = {0x82, 0x82, 0x11, 0x22, 0x33, 0x44, (uint8_t)('h' ^ 0x11), (uint8_t)('i' ^ 0x22)};
+    WsReader r;
+    ws_reader_init(&r, false);
+    ws_reader_feed(&r, valid, sizeof valid);
+    int op = 0;
+    const uint8_t *d = NULL;
+    size_t n = 0;
+    assert(ws_reader_next(&r, &op, &d, &n));
+    assert(op == 2 && n == 2 && memcmp(d, "hi", 2) == 0);
+    ws_reader_free(&r);
+    printf("  ok test_nexwire_ws_length_bounds\n");
+}
+
 int main(void) {
     char tmpl[] = "/tmp/test_sm35_backend_XXXXXX";
     assert(mkdtemp(tmpl) != NULL);
@@ -306,6 +419,9 @@ int main(void) {
     test_auto_fallback_and_policy();
     test_community_nex_routing_allowlist();
     test_embedded_server_start_stop_restart();
+    test_login_token_format();
+    test_embedded_server_drains_active_client();
+    test_nexwire_ws_length_bounds();
 
     // Clean up temp files created during tests.
     char cmd[360];

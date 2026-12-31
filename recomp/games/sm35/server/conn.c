@@ -175,6 +175,7 @@ void conn_end(Conn *c) {
     pthread_cond_signal(&c->cv);
     pthread_mutex_unlock(&c->lk);
     if (c->writer_on) pthread_join(c->writer, NULL);
+    srv_client_unregister(c->s);
     shutdown(c->s, SHUT_BOTH);
     sock_close(c->s);
     double s = (double)(mono_ms() - c->start_ms) / 1000.0;
@@ -205,6 +206,7 @@ bool conn_ws_accept(Conn *c, char *path, size_t pn) {
     char req[8192];
     size_t n = 0;
     while (n < sizeof req - 1) {
+        if (srv_is_stopping()) return false;
         int k = (int)recv(c->s, req + n, (int)(sizeof req - 1 - n), 0);
         if (k <= 0) return false;
         n += (size_t)k;
@@ -372,6 +374,7 @@ bool conn_ws_accept(Conn *c, char *path, size_t pn) {
 
 bool conn_recv(Conn *c, const uint8_t **d, size_t *n) {
     for (;;) {
+        if (srv_is_stopping()) return false;
         int op;
         if (ws_reader_next(&c->rd, &op, d, n)) {
             if (op == 8) return false;

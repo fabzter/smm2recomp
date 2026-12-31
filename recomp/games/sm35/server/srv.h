@@ -186,6 +186,10 @@ int gathering_pids(uint32_t gid, uint64_t out[35]);  // a gathering's participan
 int lobby_waiting(void);  // players in a lobby still taking others (conn.c's status answer)
 void lobby_start(void);                          // (the thread that hands players off and closes lobbies)
 void lobby_stop(void);                           // (stops and joins the lobby thread, clears open lobbies)
+bool srv_is_stopping(void);                      // (core.c: true once srv_stop() begins)
+void srv_worker_enter(void);                     // (core.c: tracks active conn/bot worker threads)
+void srv_worker_leave(void);
+void srv_client_unregister(hsock s);             // (core.c: removes s from active client list before close)
 
 // ---------------------------------------------------------------- match.c: the relay and the matches on it
 typedef struct Match Match;
@@ -196,3 +200,5 @@ int match_create(uint32_t gid, int n, const uint64_t *pids, const char (*tokens)
 int match_pids(uint32_t gid, uint64_t out[35]);  // the match's 35 players (0: no such match)
 void match_live(int *battles, int *players);     // battles under way, the real players still in them
 void match_tick_all(void);                       // (lobby.c, every 100 ms: start handshakes, end matches)
+void match_mark_all_over(void);                  // (core.c srv_stop: signal active matches to stop)
+void match_clear_all(void);                      // (core.c srv_stop: drain and free all matches after workers exit)

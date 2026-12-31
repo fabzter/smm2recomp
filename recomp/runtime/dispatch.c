@@ -65,6 +65,13 @@ const char *hle_name_of(uint64_t addr) {
 }
 
 void hle_override_for(GameKind game, uint64_t addr, HostFn fn, const char *name) {
+    for (int i = 0; i < override_count; i++) {
+        if (overrides[i].game == game && overrides[i].addr == addr) {
+            overrides[i].fn = fn;
+            overrides[i].name = name;
+            return;
+        }
+    }
     if (override_count == MAX_OVERRIDE) FATAL("too many overrides\n");
     overrides[override_count].game = game;
     overrides[override_count].addr = addr;

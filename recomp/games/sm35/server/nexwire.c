@@ -56,10 +56,12 @@ bool ws_reader_next(WsReader *r, int *opcode, const uint8_t **data, size_t *n) {
             if (r->len < 10) return false;
             plen = 0;
             for (int i = 0; i < 8; i++) plen = plen << 8 | b[2 + i];
+            if ((plen >> 63) != 0 || plen > (1u << 24)) return false;
             h = 10;
         }
+        if (plen > (1u << 24)) return false;
         size_t mh = masked ? 4 : 0;
-        if (r->len < h + mh + plen) return false;
+        if (r->len < h + mh || r->len - (h + mh) < plen) return false;
         uint8_t *p = r->buf + h + mh;
         if (masked)
             for (uint64_t i = 0; i < plen; i++) p[i] ^= b[h + (i & 3)];

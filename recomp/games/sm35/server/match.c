@@ -472,3 +472,25 @@ void match_tick_all(void) {
     }
     pthread_mutex_unlock(&g_matches_lk);
 }
+
+void match_mark_all_over(void) {
+    pthread_mutex_lock(&g_matches_lk);
+    for (Match *m = g_matches; m; m = m->next) {
+        pthread_mutex_lock(&m->lk);
+        m->state = M_OVER;
+        pthread_mutex_unlock(&m->lk);
+    }
+    pthread_mutex_unlock(&g_matches_lk);
+}
+
+void match_clear_all(void) {
+    pthread_mutex_lock(&g_matches_lk);
+    Match *m = g_matches;
+    g_matches = NULL;
+    pthread_mutex_unlock(&g_matches_lk);
+    while (m) {
+        Match *next = m->next;
+        match_unref(m);
+        m = next;
+    }
+}

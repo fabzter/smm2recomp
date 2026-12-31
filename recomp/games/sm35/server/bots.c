@@ -91,8 +91,17 @@ static void assign_bots(Match *m) {
     if (g_cfg.course0 >= 0 && !m->is_human[0]) m->p[0].level = g_cfg.course0 & 31;  // (test: the match's first course)
 }
 
+static bool wait_stop_ms(int ms) {
+    for (int left = ms; left > 0; left -= 25) {
+        if (srv_is_stopping()) return true;
+        sleep_ms(left < 25 ? left : 25);
+    }
+    return srv_is_stopping();
+}
+
 static void *handshake_thread(void *arg) {
     Match *m = arg;
+    if (srv_is_stopping()) { match_unref(m); srv_worker_leave(); return NULL; }
     pthread_mutex_lock(&m->lk);
     int bots = 0, human = -1;
     for (int id = 0; id < 35; id++) {
@@ -123,33 +132,40 @@ static void *handshake_thread(void *arg) {
                  m->p[i].level % 4 + 1);
     LOG("[match %u] %d bots; the courses asked for (players 0-34): %s\n", m->gid, m->bots_left, list);
     pthread_mutex_unlock(&m->lk);
-    sleep_ms(300);
+    if (wait_stop_ms(300)) { match_unref(m); srv_worker_leave(); return NULL; }
     pthread_mutex_lock(&m->lk);
+    if (srv_is_stopping() || m->state == M_OVER) { pthread_mutex_unlock(&m->lk); match_unref(m); srv_worker_leave(); return NULL; }
     for (int id = 0; id < 35; id++)  // the bots' own JoinMatch
         if (!m->is_human[id]) say_join(m, &m->p[id]);
     pthread_mutex_unlock(&m->lk);
-    sleep_ms(300);
+    if (wait_stop_ms(300)) { match_unref(m); srv_worker_leave(); return NULL; }
     pthread_mutex_lock(&m->lk);
+    if (srv_is_stopping() || m->state == M_OVER) { pthread_mutex_unlock(&m->lk); match_unref(m); srv_worker_leave(); return NULL; }
     int host = m->p[0].node;
     for (int k = 0; k < m->n; k++)  // the host accepts each player, and announces all 35
         if (m->h[k].id >= 0 && !m->h[k].left) say_accept(m, k, host, &m->p[m->h[k].id]);
     for (int id = 0; id < 35; id++) say_add(m, host, &m->p[id]);
     pthread_mutex_unlock(&m->lk);
-    sleep_ms(1500);
+    if (wait_stop_ms(1500)) { match_unref(m); srv_worker_leave(); return NULL; }
     pthread_mutex_lock(&m->lk);
-    say_start(m, host);
-    if (m->state == M_HANDSHAKE) m->state = M_STARTED;  // (its "GO!": the first player's first input)
+    if (!srv_is_stopping() && m->state != M_OVER) {
+        say_start(m, host);
+        if (m->state == M_HANDSHAKE) m->state = M_STARTED;  // (its "GO!": the first player's first input)
+        LOG("[match %u] the host started the match\n", m->gid);
+    }
     pthread_mutex_unlock(&m->lk);
-    LOG("[match %u] the host started the match\n", m->gid);
     match_unref(m);
+    srv_worker_leave();
     return NULL;
 }
 
 void bots_handshake(Match *m) {
+    if (srv_is_stopping()) return;
     match_ref(m);
+    srv_worker_enter();
     pthread_t t;
     if (pthread_create(&t, NULL, handshake_thread, m) == 0) pthread_detach(t);
-    else match_unref(m);
+    else srv_worker_leave(), match_unref(m);
 }
 
 // ---------------------------------------------------------------- the bots' messages
@@ -344,7 +360,9 @@ static void *play_thread(void *arg) {
     pthread_mutex_unlock(&m->lk);
     bool were_in = true;
     for (;;) {
+        if (srv_is_stopping()) break;
         sleep_ms(50);  // (a replay's input goes out every half second: on time to within this)
+        if (srv_is_stopping()) break;
         uint64_t now = mono_ms();
         pthread_mutex_lock(&m->lk);
         int players = players_in(m), keep = players ? 0 : 1;  // (once every player is out, one bot wins)
@@ -407,10 +425,12 @@ static void *play_thread(void *arg) {
     LOG("[match %u] the bots are done: %d left; they sent %d enemies (%d to real players), and %d of the players' "
         "reached replaying bots' courses\n", m->gid, left, sent, to_players, pops);
     match_unref(m);
+    srv_worker_leave();
     return NULL;
 }
 
 void bots_go(Match *m) {
+    if (srv_is_stopping()) return;
     if (m->no_bots) {  // real players only (lobby.c): the places nobody took - the host's too - are out at GO
         uint64_t now = mono_ms();
         int out = 0;
@@ -422,9 +442,10 @@ void bots_go(Match *m) {
     if (g_cfg.bots_idle || m->bots_thread) return;
     m->bots_thread = true;
     match_ref(m);
+    srv_worker_enter();
     pthread_t t;
     if (pthread_create(&t, NULL, play_thread, m) == 0) pthread_detach(t);
-    else m->bots_thread = false, match_unref(m);
+    else m->bots_thread = false, srv_worker_leave(), match_unref(m);
 }
 
 // a player's enemies reaching bots: each may knock its bot out a few seconds later (more likely the more of them it

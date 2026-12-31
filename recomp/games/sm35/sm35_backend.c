@@ -1281,7 +1281,18 @@ bool sm35_net_id_token(char *out, size_t cap, uint64_t *pid_out) {
     if (copy.proto == SM35_PROTO_BROS35_LOCAL || copy.proto == SM35_PROTO_BROS35_REMOTE) {
         const char *id = sm35_player_id();
         if (!id) return false;
-        snprintf(out, cap, "%s", id);
+        int wait_s = 0;
+        const char *players = "";
+        if (copy.proto == SM35_PROTO_BROS35_REMOTE) {
+            pthread_mutex_lock(&g_mu);
+            wait_s = g_match_wait_s;
+            if (wait_s < 0) wait_s = 0;
+            if (wait_s > 300) wait_s = 300;  // matches server/srv.h MAX_WAIT_S
+            if (g_bot_policy == SM35_BOTS_PLAYERS) players = ";players=1";
+            pthread_mutex_unlock(&g_mu);
+        }
+        int n = snprintf(out, cap, "bros35-match;wait=%d;id=%s%s", wait_s, id, players);
+        if (n < 0 || (size_t)n >= cap) return false;
         if (pid_out) *pid_out = pid_of_id(id);
         return true;
     }

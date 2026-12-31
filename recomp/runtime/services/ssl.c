@@ -59,6 +59,7 @@ typedef struct { int version; int conns; } SslCtx;
 
 typedef struct {
     pthread_mutex_t mu;
+    pthread_mutex_t tx_mu;  // serializes plain WS game writes + RPC_TILE_DEATH extra frame flushing
     SslCtx *ctx;
     int fd;
     BsdSock *sock;
@@ -371,6 +372,7 @@ static void conn_free(SslConn *c) {
     if (c->sock) bsd_sock_unref(c->sock);
     if (c->ctx) c->ctx->conns--;
     free(c->peek);
+    pthread_mutex_destroy(&c->tx_mu);
     pthread_mutex_destroy(&c->mu);
     NLOG("[ssl] connection to %s closed (%llu bytes out, %llu in)\n", c->sni[0] ? c->sni : "?",
          (unsigned long long)c->sent, (unsigned long long)c->recvd);
@@ -454,20 +456,31 @@ static void conn_write(SslConn *c, IpcReq *req, IpcResp *resp) {
     if (!c->done) { resp->result = R_INTERNAL; return; }
     if (!b || !b->size) return;
     log_data("game->", c, (const uint8_t *)(uintptr_t)b->addr, (size_t)b->size);
+    bool tap_relay = c->plain && rt_is_sm35() && bsd_sock_is_relay(c->sock);
+    if (tap_relay) pthread_mutex_lock(&c->tx_mu);
     uint32_t res;
     int r = run(c, op_write, (void *)(uintptr_t)b->addr, (size_t)b->size, &res);
-    if (r < 0) { resp->result = res; return; }
+    if (r < 0) {
+        if (tap_relay) pthread_mutex_unlock(&c->tx_mu);
+        resp->result = res;
+        return;
+    }
     c->sent += (uint64_t)r;
-    if (c->plain && r > 0 && rt_is_sm35() && bsd_sock_is_relay(c->sock)) {
+    if (tap_relay && r > 0) {
         uint8_t extra[1024];
         size_t k = sm35_net_relay_extra_tx((const uint8_t *)(uintptr_t)b->addr, (size_t)r, extra, sizeof extra);
         for (size_t at = 0; at < k;) {
+            if (c->closed || g_rt_unwind) break;
             int s = bsd_sock_send(c->sock, extra + at, k - at);
             if (s > 0) { at += (size_t)s; continue; }
-            if (s == -1 && bsd_sock_wait(c->sock, true, 500) > 0) continue;
+            if (s == -1) {
+                int w = bsd_sock_wait(c->sock, true, 500);
+                if (w >= 0) continue;  // retry on ready or timeout so WS frames are never truncated
+            }
             break;
         }
     }
+    if (tap_relay) pthread_mutex_unlock(&c->tx_mu);
     OUT(uint32_t, 0) = (uint32_t)r;
 }
 
@@ -603,6 +616,7 @@ static void context(Service *s, IpcReq *req, IpcResp *resp) {
     case 2: {  // CreateConnection
         SslConn *c = calloc(1, sizeof *c);
         pthread_mutex_init(&c->mu, NULL);
+        pthread_mutex_init(&c->tx_mu, NULL);
         c->ctx = x, c->fd = -1, c->io_mode = IO_BLOCKING;
         x->conns++;
         Service *cs = service_new("ssl:ISslConnection", connection, c);
