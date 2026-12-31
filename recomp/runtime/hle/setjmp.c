@@ -1,4 +1,5 @@
 // setjmp / longjmp across recompiled code.
+// Ported from sm35recomp (GPL-3.0-or-later; see recomp/UPSTREAM.md).
 //
 // The guest's setjmp runs recompiled: it saves x19-x30, sp and d8-d15 into the guest jmp_buf and returns 0. Its longjmp
 // would load them back and `br x30` to the instruction after the setjmp call, which is the middle of a recompiled

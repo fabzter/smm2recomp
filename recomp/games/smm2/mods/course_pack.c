@@ -313,6 +313,7 @@ bool game_course_source(GameCourseSource *out) {
 }
 
 void game_course_source_set(int use) {
+    if (!rt_is_smm2()) return;
     if (use < 0 || use > 2) return;
     mod_settings_load();
     if (use == g_mod.smm1_courses) return;

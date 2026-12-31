@@ -562,9 +562,13 @@ int game_mod_rows(const GameModRow **out) {
     return n;
 }
 
-void game_mod_rows_changed(void) { ocw_rows_changed(); }
+void game_mod_rows_changed(void) {
+    if (!rt_is_smm2()) return;
+    ocw_rows_changed();
+}
 
 void game_mod_toggles_changed(void) {
+    if (!rt_is_smm2()) return;
     if (own_shown) mod_toggles_changed();
     smm1_extras_toggles_changed();
     smw_goal_toggles_changed();

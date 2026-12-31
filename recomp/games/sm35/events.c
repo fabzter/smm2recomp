@@ -1,5 +1,5 @@
 // Special Battle events overlay for Super Mario Bros. 35.
-// Generalized from sm35recomp/recomp/games/sm35/events.c (MIT; see recomp/UPSTREAM.md) to accept any configured
+// Generalized from sm35recomp/recomp/games/sm35/events.c (GPL-3.0-or-later; see recomp/UPSTREAM.md) to accept any configured
 // event_url rather than hardcoding an upstream endpoint. When event_url is NULL or empty, no network request is made;
 // any previously unpacked files in events-sm35/romfs/ are still overlaid if present.
 #include <stdbool.h>
@@ -59,21 +59,25 @@ static int unzip(const uint8_t *z, size_t n) {
     if (n < 22) return -1;
     size_t e = n - 22;  // the end-of-central-directory record (a comment may follow it)
     while (rd32(z + e) != 0x06054b50) { if (e == 0 || n - e > 22 + 0xffff) return -1; e--; }
-    uint32_t count = rd16(z + e + 10), cd = rd32(z + e + 16);
+    uint32_t count = rd16(z + e + 10);
+    size_t cd = rd32(z + e + 16);
     int written = 0;
     for (uint32_t i = 0; i < count; i++) {
-        if ((size_t)cd + 46 > n || rd32(z + cd) != 0x02014b50) return -1;
+        if (cd > n || n - cd < 46 || rd32(z + cd) != 0x02014b50) return -1;
         uint32_t method = rd16(z + cd + 10), csize = rd32(z + cd + 20), usize = rd32(z + cd + 24);
         uint32_t nl = rd16(z + cd + 28), xl = rd16(z + cd + 30), cl = rd16(z + cd + 32), lo = rd32(z + cd + 42);
-        if ((size_t)cd + 46 + nl > n || nl >= 256) return -1;
+        if ((size_t)46 + nl + xl + cl > n - cd || nl >= 256) return -1;
         char name[256];
         memcpy(name, z + cd + 46, nl), name[nl] = 0;
-        cd += 46 + nl + xl + cl;
+        cd += (size_t)46 + nl + xl + cl;
+        if (nl == 0 || memchr(name, 0, nl) != NULL) continue;
         if (name[nl - 1] == '/') continue;  // (a directory entry)
         if (!name_ok(name) || usize > MAX_FILE) { LOG("[sm35/events] skipped %s\n", name); continue; }
-        if ((size_t)lo + 30 > n || rd32(z + lo) != 0x04034b50) return -1;
-        size_t data = (size_t)lo + 30 + rd16(z + lo + 26) + rd16(z + lo + 28);
-        if (data + csize > n) return -1;
+        if ((size_t)lo > n || n - lo < 30 || rd32(z + lo) != 0x04034b50) return -1;
+        size_t hdr = (size_t)30 + rd16(z + lo + 26) + rd16(z + lo + 28);
+        if (hdr > n - lo) return -1;
+        size_t data = (size_t)lo + hdr;
+        if (csize > n - data) return -1;
         uint8_t *out = malloc(usize ? usize : 1);
         if (!out) return -1;
         unsigned long dl = usize, sl = csize;

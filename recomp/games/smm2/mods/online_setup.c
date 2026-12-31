@@ -349,6 +349,7 @@ static void apply(const OsWrite *w, int n, char *note, size_t cap) {
 }
 
 void game_online_setup_choose(int choice, char *note, unsigned long cap) {
+    if (!rt_is_smm2()) { if (cap) note[0] = 0; return; }
     mod_settings_load();
     read_fields();
     OsWrite w[OS_MAX_WRITES];
@@ -360,6 +361,7 @@ void game_online_setup_choose(int choice, char *note, unsigned long cap) {
 }
 
 void game_online_setup_later(bool never) {
+    if (!rt_is_smm2()) return;
     mod_settings_load();
     OsWrite w[OS_MAX_WRITES];
     int n = os_later_writes(g_mod.online_setup, g_mod.ini_found, never, net_backend_setting(), g_mod.courses_set,
@@ -391,6 +393,7 @@ int game_online_setup_rows(int choice, const GameModRow **out) {
 }
 
 void game_online_setup_rows_changed(int choice) {
+    if (!rt_is_smm2()) return;
     if (choice == OS_OCW) { ocw_rows_changed(); return; }
     if (choice != OS_SERVER) return;
     for (char *p = g_server + strlen(g_server); p > g_server && (p[-1] == ' ' || p[-1] == '/');) *--p = 0;
@@ -423,5 +426,6 @@ int game_online_service_rows(int service, const GameModRow **out) {
     return game_online_setup_rows(svc_choice(g_svc[service]), out);
 }
 void game_online_service_rows_changed(int service) {
+    if (!rt_is_smm2()) return;
     if (service >= 0 && service < g_svc_n) game_online_setup_rows_changed(svc_choice(g_svc[service]));
 }

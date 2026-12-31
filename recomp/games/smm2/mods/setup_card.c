@@ -153,6 +153,7 @@ GameSetupCard *game_setup_card(void) {
 }
 
 int game_setup_card_rows(int choice, const GameModRow **out) {
+    if (!rt_is_smm2()) { *out = NULL; return 0; }
     static GameModRow rows[4];
     int n = 0;
     if (choice == OS_OCW) n = ocw_card_rows(rows, 4);

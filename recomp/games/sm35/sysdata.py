@@ -1,5 +1,7 @@
 """Copy the system data the game reads from the player's own firmware (optional): shared fonts and data archives.
 
+Ported from sm35recomp (GPL-3.0-or-later; see recomp/UPSTREAM.md).
+
     sysdata.py --firmware <registered NCA folder> --keys <prod.keys> --data <data root> [--hactool PATH]
     sysdata.py --extracted <folder> --data <data root>
 

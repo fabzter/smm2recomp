@@ -1,4 +1,5 @@
 // bcat:u / bcat:a / bcat:m / bcat:s (Background Content Asymmetric Synchronized Delivery and Transmission): the
+// Ported from sm35recomp (GPL-3.0-or-later; see recomp/UPSTREAM.md).
 // game's delivery cache, as Ryujinx (MIT) answers it: always empty, and a sync request finishes at once with nothing
 // new. Interfaces as switchbrew documents them: IServiceCreator (0 CreateBcatService, 1 CreateDeliveryCacheStorageService,
 // 2 ...WithApplicationId), IBcatService (10100 RequestSyncDeliveryCache -> IDeliveryCacheProgressService),

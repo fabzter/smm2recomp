@@ -1,5 +1,7 @@
 """The known-good Super Mario Bros. 35 v1.0.2 dumps: identifiers of the player's own files, never the files.
 
+Ported from sm35recomp (GPL-3.0-or-later; see recomp/UPSTREAM.md).
+
 setup.py checks a dump against these before anything is built from it; the launcher (runtime/ui/launcher.mm) runs
 setup.py, and scripts/check_package.py uses the hashes to make sure no release package carries the game's code.
 

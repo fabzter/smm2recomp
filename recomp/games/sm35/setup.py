@@ -1,5 +1,7 @@
 """Lay out the player's own Super Mario Bros. 35 v1.0.2 files for the recomp.
 
+Ported from sm35recomp (GPL-3.0-or-later; see recomp/UPSTREAM.md).
+
 From extracted folders (`make setup`):
 
     setup.py --base-romfs <dir> --update-exefs <dir> --update-romfs <dir> --out <dir>

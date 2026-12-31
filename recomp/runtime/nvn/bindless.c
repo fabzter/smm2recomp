@@ -1,4 +1,5 @@
 // Bindless textures: the handles of a draw's vertices (runtime/nvn/bindless.h)
+// Ported from sm35recomp (GPL-3.0-or-later; see recomp/UPSTREAM.md).
 #include "bindless.h"
 
 #include <string.h>
