@@ -10,12 +10,12 @@
 #include <stdlib.h>
 
 #include "../../runtime/hle.h"
+#include "../../runtime/settings.h"
 
 static bool practice_offline_enabled(void) {
-    // Task 4 adds g_settings.sm35_practice_offline; default true with env override until then.
     const char *v = getenv("RECOMP_SM35_PRACTICE_OFFLINE");
-    if (!v || !*v) return true;
-    return atoi(v) != 0;
+    if (v && *v) return atoi(v) != 0;
+    return g_settings.sm35_practice_offline;
 }
 
 // CourseData::IsUnlocked (games/sm35/patches.py): whether the course select shows a course as open. The game opens a

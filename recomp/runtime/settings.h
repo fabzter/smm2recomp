@@ -1,6 +1,7 @@
 // User settings (larecomp.ini next to the executable's working directory), edited from the in-game menu.
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 
 enum { ASPECT_UNLOCKED = 0, ASPECT_ORIGINAL = 1 };
 // How the 16:9 game image meets a screen of another shape (iPad, iPhone Duo's inner display, a 16:10 Mac): Fit shows
@@ -104,6 +105,13 @@ typedef struct {
     bool skip_intro;     // skip the boot logo presentation animations
     int theme;           // THEME_*: the look of the menu (Video tab > Theme)
     bool ahead_fast;     // prepare shaders at full speed (all cores, no waiting for quiet moments): Video > Shaders
+    // Super Mario Bros. 35 (OPT_TAB_SM35, games/sm35/sm35_backend.c, games/sm35/practice.c, services/acc.c)
+    char sm35_server[32];       // server preset id (default "bros35_public")
+    char sm35_custom_host[128]; // optional custom host[:port] for bros35_custom / community_nex
+    int sm35_bot_matches;       // 0 auto, 1 always, 2 players (SM35_BOTS_*)
+    int sm35_match_wait;        // 5..60 seconds to wait for players before filling with bots (default 30)
+    bool sm35_practice_offline; // unlock all courses and skip server login in Course Practice (default true)
+    char sm35_player_name[40];  // SM35 player nickname (truncated cleanly to 10 UTF-8 chars; default "Player")
 } Settings;
 
 enum { N_TUNIC_COLOURS = 13, N_HEART_COLOURS = 9 };
@@ -118,3 +126,5 @@ void settings_save(void);
 const char *settings_language(void);
 // That code's name for the menu ("Spanish")
 const char *settings_language_name(void);
+// Copy up to max_chars UTF-8 code points into dst without splitting a multi-byte character.
+void settings_utf8_truncate(char *dst, size_t dst_cap, const char *src, size_t max_chars);

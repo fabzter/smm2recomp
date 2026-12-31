@@ -15,6 +15,7 @@
 #define OPT_MOBILE 1
 #endif
 
+#include "../game_registry.h"
 #include "../settings.h"
 
 #define WEAK __attribute__((weak))
@@ -198,10 +199,165 @@ static void fmt_controls_footer(const OptContext *ctx, OptResolvedMeta *out) {
 #endif
 }
 
-static bool pred_has_mods(const OptContext *ctx) { return ctx && ctx->has_mods && ctx->has_mods(); }
+static bool pred_in_sm35(const OptContext *ctx) { return ctx && ctx->in_sm35 && ctx->in_sm35(); }
+static bool pred_not_in_sm35(const OptContext *ctx) { return !pred_in_sm35(ctx); }
+static bool pred_sm35_play(const OptContext *ctx) {
+    return !pred_in_sm35(ctx) && ctx && ctx->sm35_installed && ctx->sm35_installed();
+}
+static bool pred_sm35_setup(const OptContext *ctx) {
+    return !pred_in_sm35(ctx) && !(ctx && ctx->sm35_installed && ctx->sm35_installed());
+}
+
+// Fallback built-in preset list when a standalone caller omits sm35_server_count/sm35_server_info.
+typedef struct {
+    const char *id, *label, *desc;
+    bool supports_bots, supports_custom_host, offline_practice_default;
+} Sm35FallbackSpec;
+
+static const Sm35FallbackSpec k_sm35_fallback[] = {
+    {"local_bots", "Local Bots (Offline)",
+     "In-process bros35-server on 127.0.0.1 with 34 bots and ghost run replay. Zero internet required.",
+     false, false, true},
+    {"bros35_public", "bros35 Public Server",
+     "Live 35-Player Battle on the public bros35 server (plain WebSocket). Auto falls back to Local Bots.",
+     true, false, true},
+    {"bros35_custom", "Custom bros35 Server",
+     "Self-hosted bros35-server on your LAN or cloud (host[:port], plain WebSocket).",
+     true, true, true},
+    {"community_nex", "Custom Community Server (NEX/TLS)",
+     "Third-party NEX + Eagle private server over TLS (configure host in Server Address or sm35_servers.ini).",
+     false, true, false},
+};
+
+static int sm35_srv_count(const OptContext *ctx) {
+    if (ctx && ctx->sm35_server_count && ctx->sm35_server_info) return ctx->sm35_server_count();
+    return (int)(sizeof k_sm35_fallback / sizeof k_sm35_fallback[0]);
+}
+
+static bool sm35_srv_info(const OptContext *ctx, int idx, const char **id_out, const char **label_out,
+                          const char **desc_out, bool *supports_bots_out, bool *supports_custom_host_out,
+                          bool *offline_practice_default_out) {
+    if (ctx && ctx->sm35_server_count && ctx->sm35_server_info) {
+        return ctx->sm35_server_info(idx, id_out, label_out, desc_out, supports_bots_out, supports_custom_host_out,
+                                     offline_practice_default_out);
+    }
+    int n = (int)(sizeof k_sm35_fallback / sizeof k_sm35_fallback[0]);
+    if (idx < 0 || idx >= n) return false;
+    const Sm35FallbackSpec *s = &k_sm35_fallback[idx];
+    if (id_out) *id_out = s->id;
+    if (label_out) *label_out = s->label;
+    if (desc_out) *desc_out = s->desc;
+    if (supports_bots_out) *supports_bots_out = s->supports_bots;
+    if (supports_custom_host_out) *supports_custom_host_out = s->supports_custom_host;
+    if (offline_practice_default_out) *offline_practice_default_out = s->offline_practice_default;
+    return true;
+}
+
+static int sm35_active_srv_idx(const OptContext *ctx) {
+    int n = sm35_srv_count(ctx);
+    int dflt = 0;
+    for (int i = 0; i < n; i++) {
+        const char *id = NULL;
+        if (!sm35_srv_info(ctx, i, &id, NULL, NULL, NULL, NULL, NULL) || !id) continue;
+        if (!strcmp(id, g_settings.sm35_server)) return i;
+        if (!strcmp(id, "bros35_public")) dflt = i;
+    }
+    return dflt;
+}
+
+static bool pred_sm35_supports_bots(const OptContext *ctx) {
+    bool bots = false;
+    return sm35_srv_info(ctx, sm35_active_srv_idx(ctx), NULL, NULL, NULL, &bots, NULL, NULL) && bots;
+}
+
+static bool pred_sm35_supports_custom_host(const OptContext *ctx) {
+    bool custom = false;
+    return sm35_srv_info(ctx, sm35_active_srv_idx(ctx), NULL, NULL, NULL, NULL, &custom, NULL) && custom;
+}
+
+static bool en_sm35_match_wait(const OptContext *ctx) {
+    (void)ctx;
+    return g_settings.sm35_bot_matches != 1;
+}
+
+static int get_sm35_server_idx(const OptContext *ctx) {
+    return sm35_active_srv_idx(ctx);
+}
+
+static void set_sm35_server_idx(const OptContext *ctx, int idx) {
+    const char *id = NULL;
+    if (sm35_srv_info(ctx, idx, &id, NULL, NULL, NULL, NULL, NULL) && id && id[0]) {
+        strlcpy(g_settings.sm35_server, id, sizeof g_settings.sm35_server);
+    }
+}
+
+static void fmt_sm35_server(const OptContext *ctx, OptResolvedMeta *out) {
+    int n = sm35_srv_count(ctx);
+    int cap = (int)(sizeof out->choice_ptrs / sizeof out->choice_ptrs[0]);
+    if (n > cap) n = cap;
+    if (n < 0) n = 0;
+    int active = sm35_active_srv_idx(ctx);
+    const char *active_desc = NULL;
+    int dflt = 0;
+    for (int i = 0; i < n; i++) {
+        const char *id = NULL, *lbl = NULL, *desc = NULL;
+        sm35_srv_info(ctx, i, &id, &lbl, &desc, NULL, NULL, NULL);
+        out->choice_ptrs[i] = lbl ? lbl : (id ? id : "");
+        if (id && !strcmp(id, "bros35_public")) dflt = i;
+        if (i == active) active_desc = desc;
+    }
+    out->choices = out->choice_ptrs;
+    out->nchoices = n;
+    out->def_int = dflt;
+    if (pred_in_sm35(ctx)) out->tag = "Restart";
+    if (active_desc && active_desc[0]) {
+        if (pred_in_sm35(ctx))
+            snprintf(out->buf_desc, sizeof out->buf_desc, "%s\n\nApplies after restarting Super Mario Bros. 35.",
+                     active_desc);
+        else
+            snprintf(out->buf_desc, sizeof out->buf_desc, "%s", active_desc);
+        out->desc = out->buf_desc;
+    }
+}
+
+static void fmt_sm35_custom_host(const OptContext *ctx, OptResolvedMeta *out) {
+    if (pred_in_sm35(ctx)) out->tag = "Restart";
+}
+
+static void on_sm35_play(const OptContext *ctx) {
+    if (ctx && ctx->request_game_switch) ctx->request_game_switch(GAME_KIND_SM35);
+}
+
+static void on_sm35_return(const OptContext *ctx) {
+    if (ctx && ctx->request_game_switch) ctx->request_game_switch(GAME_KIND_SMM2);
+}
+
+static void on_sm35_setup(const OptContext *ctx) {
+    if (ctx && ctx->request_sm35_setup) ctx->request_sm35_setup();
+}
+
+static void on_sm35_server_change(const OptContext *ctx) {
+    if (ctx && ctx->sm35_server_changed) ctx->sm35_server_changed(g_settings.sm35_server);
+}
+
+static void on_sm35_config_change(const OptContext *ctx) {
+    if (ctx && ctx->sm35_config_changed) ctx->sm35_config_changed();
+}
+
+static void on_sm35_player_name_change(const OptContext *ctx) {
+    char tmp[sizeof g_settings.sm35_player_name];
+    settings_utf8_truncate(tmp, sizeof tmp, g_settings.sm35_player_name, 10);
+    strlcpy(g_settings.sm35_player_name, tmp[0] ? tmp : "Player", sizeof g_settings.sm35_player_name);
+    if (ctx && ctx->sm35_config_changed) ctx->sm35_config_changed();
+}
+
+static bool pred_has_mods(const OptContext *ctx) {
+    return !pred_in_sm35(ctx) && ctx && ctx->has_mods && ctx->has_mods();
+}
 static bool pred_has_online(const OptContext *ctx) {
-    return ctx && ((ctx->online_rows_available && ctx->online_rows_available()) ||
-                   (ctx->launcher_has_settings && ctx->launcher_has_settings()));
+    return !pred_in_sm35(ctx) && ctx &&
+           ((ctx->online_rows_available && ctx->online_rows_available()) ||
+            (ctx->launcher_has_settings && ctx->launcher_has_settings()));
 }
 
 // ---- choice tables
@@ -220,6 +376,7 @@ enum { k_nfg = 2 };
 static const char *const k_pacing[] = {"Low latency", "V-Sync"};
 #endif
 static const char *const k_rumble_strengths[] = {"Low", "Medium", "High"};
+static const char *const k_sm35_bot_modes[] = {"Auto", "Always bots", "Players only"};
 #ifdef GAME_LA_SETTINGS
 static const char *const k_aspects[] = {"Unlocked", "Original 16:9"};
 #endif
@@ -499,12 +656,78 @@ static const OptDesc kStaticItems[] = {
      .bind.t = {.value = &g_settings.hide_hero_icon, .def = false}},
 #endif
     {.id = "advanced.mods_rows", .tab = OPT_TAB_ADVANCED, .kind = OPT_CUSTOM_WIDGET, .order = 160,
-     .label = "Game advanced rows", .bind.w = {.widget = OPT_WIDGET_MODS_ADVANCED}},
+     .label = "Game advanced rows", .visible = pred_not_in_sm35, .bind.w = {.widget = OPT_WIDGET_MODS_ADVANCED}},
     {.id = "advanced.sec_about", .tab = OPT_TAB_ADVANCED, .kind = OPT_SECTION, .order = 170, .label = "About"},
     {.id = "advanced.version", .tab = OPT_TAB_ADVANCED, .kind = OPT_ACTION, .order = 180,
      .label = "Version", .hint = "Please include it in bug reports.",
      .desc = "This program's version (and build number, in an app). Please include it in bug reports.",
      .format_meta = fmt_version, .bind.act = {.upper = false}},
+
+    // ======================== MARIO 35 (9) ========================
+    {.id = "sm35.sec_launch", .tab = OPT_TAB_SM35, .kind = OPT_SECTION, .order = 10,
+     .label = "Super Mario Bros. 35"},
+    {.id = "sm35.play", .tab = OPT_TAB_SM35, .kind = OPT_BUTTON, .order = 20,
+     .label = "Play Super Mario Bros. 35",
+     .hint = "Switch straight into Super Mario Bros. 35.",
+     .desc = "Restarts the runtime into Super Mario Bros. 35 using your configured server below.",
+     .visible = pred_sm35_play, .on_activate = on_sm35_play},
+    {.id = "sm35.setup", .tab = OPT_TAB_SM35, .kind = OPT_BUTTON, .order = 21,
+     .label = "Set up Super Mario Bros. 35...",
+     .hint = "Open the setup screen to add your SM35 v1.0.2 files.",
+     .desc = "Returns to the setup screen so you can provide your Super Mario Bros. 35 v1.0.2 game files.",
+     .visible = pred_sm35_setup, .on_activate = on_sm35_setup},
+    {.id = "sm35.return_smm2", .tab = OPT_TAB_SM35, .kind = OPT_BUTTON, .order = 22,
+     .label = "Return to Super Mario Maker 2",
+     .hint = "Switch back to Super Mario Maker 2.",
+     .desc = "Restarts the runtime back into Super Mario Maker 2.",
+     .visible = pred_in_sm35, .on_activate = on_sm35_return},
+    {.id = "sm35.sec_server", .tab = OPT_TAB_SM35, .kind = OPT_SECTION, .order = 30, .label = "Server"},
+    {.id = "sm35.server", .tab = OPT_TAB_SM35, .kind = OPT_CHOICE, .order = 40, .label = "Server",
+     .hint = "Built-in presets and entries from sm35_servers.ini.",
+     .desc = "Select which Super Mario Bros. 35 server backend to connect to.",
+     .format_meta = fmt_sm35_server,
+     .bind.c = {.get = get_sm35_server_idx, .set = set_sm35_server_idx, .n = 4, .def = 1, .wrap = true},
+     .save_on_change = true, .on_change = on_sm35_server_change},
+    {.id = "sm35.custom_host", .tab = OPT_TAB_SM35, .kind = OPT_TEXT, .order = 50, .indent = 1,
+     .label = "Server Address",
+     .hint = "Host or host:port for the selected custom server.",
+     .desc = "Address of your custom bros35-server or community NEX/TLS server (host or host:port).",
+     .visible = pred_sm35_supports_custom_host, .format_meta = fmt_sm35_custom_host,
+     .bind.txt = {.buf = g_settings.sm35_custom_host, .cap = sizeof g_settings.sm35_custom_host,
+                  .placeholder = "host:port"},
+     .save_on_change = true, .on_change = on_sm35_config_change},
+    {.id = "sm35.bot_matches", .tab = OPT_TAB_SM35, .kind = OPT_CHOICE, .order = 60, .indent = 1,
+     .label = "Bot Matches",
+     .hint = "Auto falls back to 34 local bots when matchmaking is empty or unreachable.",
+     .desc = "Auto: wait for players, then fall back to local bots if unreachable. Always bots: skip the remote "
+             "server and play 34 local bots immediately. Players only: never fall back to local bots.",
+     .visible = pred_sm35_supports_bots,
+     .bind.c = {.value = &g_settings.sm35_bot_matches, .names = k_sm35_bot_modes, .n = 3, .def = 0, .wrap = true},
+     .save_on_change = true, .on_change = on_sm35_config_change},
+    {.id = "sm35.match_wait", .tab = OPT_TAB_SM35, .kind = OPT_INT, .order = 70, .indent = 1,
+     .label = "Wait for Players",
+     .hint = "Seconds to wait for human players before starting with bots.",
+     .desc = "How long (5 to 60 seconds) a bros35 matchmaking lobby waits for other players before starting.",
+     .visible = pred_sm35_supports_bots, .enabled = en_sm35_match_wait,
+     .bind.iv = {.value = &g_settings.sm35_match_wait, .lo = 5, .hi = 60, .step = 5, .def = 30, .fmt = "%d s"},
+     .save_on_change = true, .on_change = on_sm35_config_change},
+    {.id = "sm35.sec_profile", .tab = OPT_TAB_SM35, .kind = OPT_SECTION, .order = 80,
+     .label = "Offline & Profile"},
+    {.id = "sm35.practice_offline", .tab = OPT_TAB_SM35, .kind = OPT_TOGGLE, .order = 90,
+     .label = "Practice Offline",
+     .hint = "Unlock every course and skip server login in Course Practice.",
+     .desc = "When enabled, Course Practice unlocks all 32 courses locally and skips the network check and server "
+             "login. Turn off if your selected community server hosts online Course Practice.",
+     .bind.t = {.value = &g_settings.sm35_practice_offline, .def = true},
+     .save_on_change = true},
+    {.id = "sm35.player_name", .tab = OPT_TAB_SM35, .kind = OPT_TEXT, .order = 100,
+     .label = "Player Name",
+     .hint = "Shown in Super Mario Bros. 35 (up to 10 characters).",
+     .desc = "Nickname served to Super Mario Bros. 35 (truncated cleanly to 10 UTF-8 characters). Overridden by "
+             "RECOMP_USER_NAME when set.",
+     .bind.txt = {.buf = g_settings.sm35_player_name, .cap = sizeof g_settings.sm35_player_name,
+                  .placeholder = "Player"},
+     .save_on_change = true, .on_change = on_sm35_player_name_change},
 };
 
 // ---- dynamic registration table (future runtime / game options)

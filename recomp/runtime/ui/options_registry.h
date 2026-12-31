@@ -16,6 +16,7 @@ typedef enum {
     OPT_TAB_GAME = 5,
     OPT_TAB_ADVANCED = 6,
     OPT_TAB_CONTROLS = 8,
+    OPT_TAB_SM35 = 9,
 } OptTabId;
 
 typedef enum {
@@ -73,6 +74,16 @@ typedef struct OptContext {
     bool (*online_rows_available)(void);
     bool (*has_mods)(void);
     bool (*pad_order_active)(void);
+    bool (*sm35_installed)(void);
+    bool (*in_sm35)(void);
+    void (*request_game_switch)(int kind);
+    void (*request_sm35_setup)(void);
+    int (*sm35_server_count)(void);
+    bool (*sm35_server_info)(int index, const char **id_out, const char **label_out, const char **desc_out,
+                             bool *supports_bots_out, bool *supports_custom_host_out,
+                             bool *offline_practice_default_out);
+    void (*sm35_server_changed)(const char *id);
+    void (*sm35_config_changed)(void);
 } OptContext;
 
 typedef struct OptResolvedMeta {
@@ -100,7 +111,7 @@ typedef struct OptResolvedMeta {
     char buf_value[128];
     char buf_desc[1024];
     char buf_choice0[64];
-    const char *choice_ptrs[16];
+    const char *choice_ptrs[32];
 } OptResolvedMeta;
 
 typedef struct OptDesc {

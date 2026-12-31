@@ -5,12 +5,19 @@
 
 #include "../../runtime/game_registry.h"
 #include "../../runtime/paths.h"
+#include "../../runtime/settings.h"
 #include "sm35_backend.h"
 
 extern const char *sm35_events_overlay(const char *event_url);
 extern void sm35_bots_hooks_init(void);
 
+static bool env_nonempty(const char *name) {
+    const char *v = getenv(name);
+    return v && *v;
+}
+
 static void sm35_modules_loaded(void) {
+    settings_load();
     sm35_backend_init();
     const char *root = rt_data_root();
     if (root && *root) {
@@ -18,6 +25,12 @@ static void sm35_modules_loaded(void) {
         snprintf(ini, sizeof ini, "%s/sm35_servers.ini", root);
         sm35_backend_load_presets(ini);
     }
+    if (!env_nonempty("RECOMP_SM35_SERVER") && g_settings.sm35_server[0]) {
+        if (!sm35_backend_select(g_settings.sm35_server)) sm35_backend_select("bros35_public");
+    }
+    if (!env_nonempty("RECOMP_SM35_CUSTOM_HOST")) sm35_backend_set_custom_host(g_settings.sm35_custom_host);
+    if (!env_nonempty("RECOMP_SM35_BOT_MATCHES")) sm35_backend_set_bot_policy(g_settings.sm35_bot_matches);
+    if (!env_nonempty("RECOMP_SM35_MATCH_WAIT")) sm35_backend_set_match_wait(g_settings.sm35_match_wait);
     sm35_backend_boot();
 }
 

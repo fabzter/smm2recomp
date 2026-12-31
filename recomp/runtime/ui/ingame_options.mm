@@ -18,6 +18,7 @@
 #include "osk.h"
 
 extern "C" {
+#include "../game_registry.h"
 #include "../input_bind.h"
 #include "../settings.h"
 void input_reset(void);
@@ -36,6 +37,7 @@ bool mods_page_back(void);              // runtime/ui/mods_page.mm (C++ linkage)
 
 static pthread_mutex_t g_ig_lock = PTHREAD_MUTEX_INITIALIZER;
 static IngameInputState g_st;
+static bool g_chord_l, g_chord_r, g_chord_minus;
 static std::atomic<bool> g_open_atomic{false};
 static std::atomic<bool> g_nav_atomic{false};
 static std::atomic<bool> g_shown_atomic{false};
@@ -110,6 +112,7 @@ void ingame_options_open(void) {
         g_st.open = true;
         g_st.btn_focused = false;
         g_st.post_close_debounce = false;
+        if (rt_is_sm35()) g_ig_tab.store(OPT_TAB_SM35);
         on_opened_locked();
         sync_atomics_locked();
         pthread_mutex_unlock(&g_ig_lock);
@@ -137,6 +140,7 @@ void ingame_options_close(void) { ingame_options_close_internal(true); }
 void ingame_options_reset(void) {
     pthread_mutex_lock(&g_ig_lock);
     memset(&g_st, 0, sizeof g_st);
+    g_chord_l = g_chord_r = g_chord_minus = false;
     g_ig_tab.store(OPT_TAB_GAME);
     g_ig_tab_req.store(-2);
     g_ig_focus_tab.store(-99);
@@ -166,6 +170,35 @@ bool ingame_options_handle_event(const SDL_Event *e, bool f1_open) {
                      (e->type == SDL_EVENT_GAMEPAD_BUTTON_UP && is_cancel_pad);
     bool cancel_down = (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat && is_cancel_key) ||
                        (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && is_cancel_pad);
+    if (is_pad_btn &&
+        (e->gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER ||
+         e->gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER ||
+         e->gbutton.button == SDL_GAMEPAD_BUTTON_BACK)) {
+        bool down = (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
+        pthread_mutex_lock(&g_ig_lock);
+        if (e->gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) g_chord_l = down;
+        else if (e->gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) g_chord_r = down;
+        else g_chord_minus = down;
+        IngameLogicAction cact = ingame_logic_sm35_chord(&g_st, g_chord_l, g_chord_r, g_chord_minus,
+                                                         rt_is_sm35(), now, f1_open);
+        if (cact == INGAME_ACT_OPENED) {
+            g_ig_tab.store(OPT_TAB_SM35);
+            on_opened_locked();
+        } else if (cact == INGAME_ACT_CLOSED) {
+            on_closed_locked();
+        }
+        sync_atomics_locked();
+        pthread_mutex_unlock(&g_ig_lock);
+        if (cact == INGAME_ACT_OPENED) {
+            game_ui_sfx(UI_SFX_OPEN);
+            return true;
+        }
+        if (cact == INGAME_ACT_CLOSED) {
+            game_ui_sfx(UI_SFX_CLOSE);
+            return true;
+        }
+    }
+
     if (cancel_up || (cancel_down && g_open_atomic.load())) {
         pthread_mutex_lock(&g_ig_lock);
         bool consumed = ingame_logic_pre_cancel_event(&g_st, cancel_down, cancel_up, now, f1_open);
@@ -469,7 +502,7 @@ bool ingame_options_draw(float disp_w, float disp_h, float scale, int safe_x, in
     float card_scale = sh / 1080.0f;
     if (card_scale < scale) card_scale = scale;
     if (card_scale < 0.45f) card_scale = 0.45f;
-    float w = fminf(sw * 0.92f, 1180.0f * card_scale);
+    float w = fminf(sw * 0.94f, 1280.0f * card_scale);
     float h = fminf(sh * 0.88f, 940.0f * card_scale);
     if (sw / 1.0f < 800.0f) {
         w = sw * 0.96f;
@@ -546,14 +579,15 @@ bool ingame_options_draw(float disp_w, float disp_h, float scale, int safe_x, in
     OptContext tab_ctx;
     menu_build_opt_context(&tab_ctx, OPT_SURFACE_INGAME, true, scale, ig_request_tab);
     struct TabEntry { const char *name, *shrt; OptTabId id; };
-    TabEntry all_tabs[6];
+    TabEntry all_tabs[8];
     int ntabs = 0;
-    all_tabs[ntabs++] = {"Game", "Game", OPT_TAB_GAME};
-    all_tabs[ntabs++] = {"Screen & Sound", "Screen", OPT_TAB_SCREEN};
-    all_tabs[ntabs++] = {"Controls", "Controls", OPT_TAB_CONTROLS};
+    if (options_tab_visible(OPT_TAB_GAME, &tab_ctx)) all_tabs[ntabs++] = {"Game", "Game", OPT_TAB_GAME};
+    if (options_tab_visible(OPT_TAB_SCREEN, &tab_ctx)) all_tabs[ntabs++] = {"Screen & Sound", "Screen", OPT_TAB_SCREEN};
+    if (options_tab_visible(OPT_TAB_CONTROLS, &tab_ctx)) all_tabs[ntabs++] = {"Controls", "Controls", OPT_TAB_CONTROLS};
     if (options_tab_visible(OPT_TAB_ONLINE, &tab_ctx)) all_tabs[ntabs++] = {"Online", "Online", OPT_TAB_ONLINE};
     if (options_tab_visible(OPT_TAB_MODS, &tab_ctx)) all_tabs[ntabs++] = {"Mods", "Mods", OPT_TAB_MODS};
-    all_tabs[ntabs++] = {"Advanced", "More", OPT_TAB_ADVANCED};
+    if (options_tab_visible(OPT_TAB_SM35, &tab_ctx)) all_tabs[ntabs++] = {"Mario 35", "Mario 35", OPT_TAB_SM35};
+    if (options_tab_visible(OPT_TAB_ADVANCED, &tab_ctx)) all_tabs[ntabs++] = {"Advanced", "More", OPT_TAB_ADVANCED};
 
     int cur_idx = 0;
     int active_tab = g_ig_tab.load();
@@ -610,15 +644,15 @@ bool ingame_options_draw(float disp_w, float disp_h, float scale, int safe_x, in
                     IM_COL32(74, 44, 10, 220), IM_COL32(255, 250, 224, 255), 7.0f * scale, 3.0f * scale, 6.0f * scale);
 
     float avail_tabs = w - 2 * side_pad - l_w - r_w - 20.0f * scale;
-    float tab_fs = ImGui::GetFontSize() * 0.88f;
-    float tab_pad = 16.0f * scale, tab_gap = 8.0f * scale;
+    float tab_fs = ImGui::GetFontSize() * 0.84f;
+    float tab_pad = 11.0f * scale, tab_gap = 6.0f * scale;
     float full_tot = 0.0f, shrt_text_tot = 0.0f;
     for (int i = 0; i < ntabs; i++) {
         full_tot += font->CalcTextSizeA(tab_fs, FLT_MAX, 0, all_tabs[i].name).x + 2 * tab_pad + (i ? tab_gap : 0);
         shrt_text_tot += font->CalcTextSizeA(tab_fs, FLT_MAX, 0, all_tabs[i].shrt).x;
     }
     bool shrt = full_tot > avail_tabs;
-    float short_pad = 9.0f * scale;
+    float short_pad = 7.0f * scale;
     if (shrt && (shrt_text_tot + 2 * short_pad * ntabs + (ntabs - 1) * tab_gap) > avail_tabs)
         short_pad = fmaxf(4.0f * scale, (avail_tabs - shrt_text_tot - (ntabs - 1) * tab_gap) / (2.0f * ntabs));
 

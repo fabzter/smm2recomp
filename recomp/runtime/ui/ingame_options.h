@@ -35,6 +35,10 @@ typedef struct {
     bool post_close_debounce;
     uint64_t debounce_deadline_ms;
     bool cancel_held;
+    bool chord_l_down;
+    bool chord_r_down;
+    bool chord_minus_down;
+    bool chord_fired;
 } IngameInputState;
 
 typedef enum {
@@ -71,6 +75,8 @@ IngameLogicAction ingame_logic_ptr_click(IngameInputState *st, const IngameBtnRe
 IngameLogicAction ingame_logic_touch_down(IngameInputState *st, const IngameBtnRect *rect, float norm_x, float norm_y,
                                           float disp_w, float disp_h, uint64_t now_ms, bool f1_open);
 bool ingame_logic_pre_cancel_event(IngameInputState *st, bool is_down, bool is_up, uint64_t now_ms, bool f1_open);
+IngameLogicAction ingame_logic_sm35_chord(IngameInputState *st, bool l_down, bool r_down, bool minus_down,
+                                          bool in_sm35, uint64_t now_ms, bool f1_open);
 void ingame_logic_close(IngameInputState *st, uint64_t now_ms, bool cancel_still_down);
 const char *ingame_glyph_confirm(int fam, bool ab_swap);
 const char *ingame_glyph_back(int fam, bool ab_swap);

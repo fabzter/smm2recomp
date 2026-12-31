@@ -33,6 +33,8 @@ extern "C" void vk_queue_unlock(void);
 #endif
 
 extern "C" {
+#include "../../games/sm35/sm35_backend.h"
+#include "../game_registry.h"
 #include "../game_rows.h"
 #include "../hle.h"
 #include "../settings.h"
@@ -876,10 +878,59 @@ static void stick_preview(const char *label, int right, int pct) {
 }
 
 static bool ctx_has_mods(void) {
+    if (rt_is_sm35()) return false;
     const GameModToggle *mods;
     const GameModTrigger *triggers;
     const GameModRow *mrows;
     return game_mod_toggles(&mods) > 0 || game_mod_rows(&mrows) > 0 || game_mod_triggers(&triggers) > 0;
+}
+static bool ctx_sm35_installed(void) { return rt_game_ready(GAME_KIND_SM35); }
+static bool ctx_in_sm35(void) { return rt_is_sm35(); }
+static void ctx_request_game_switch(int kind) {
+    if (rt_request_game_switch((GameKind)kind)) options_close_active();
+}
+static void ctx_request_sm35_setup(void) {
+    rt_request_reboot(2 /* RT_REBOOT_TITLE */);
+    options_close_active();
+}
+static void sm35_ensure_presets_loaded(void) {
+    static bool loaded;
+    if (loaded) return;
+    loaded = true;
+    sm35_backend_init();
+    const char *root = rt_data_root();
+    if (root && *root) {
+        char ini[700];
+        snprintf(ini, sizeof ini, "%s/sm35_servers.ini", root);
+        sm35_backend_load_presets(ini);
+    }
+}
+static int ctx_sm35_server_count(void) {
+    sm35_ensure_presets_loaded();
+    return sm35_backend_count();
+}
+static bool ctx_sm35_server_info(int index, const char **id_out, const char **label_out, const char **desc_out,
+                                 bool *supports_bots_out, bool *supports_custom_host_out,
+                                 bool *offline_practice_default_out) {
+    sm35_ensure_presets_loaded();
+    const Sm35ServerSpec *s = sm35_backend_get(index);
+    if (!s) return false;
+    if (id_out) *id_out = s->id;
+    if (label_out) *label_out = s->label;
+    if (desc_out) *desc_out = s->desc;
+    if (supports_bots_out) *supports_bots_out = s->supports_bots;
+    if (supports_custom_host_out) *supports_custom_host_out = s->supports_custom_host;
+    if (offline_practice_default_out) *offline_practice_default_out = s->offline_practice_default;
+    return true;
+}
+static void ctx_sm35_server_changed(const char *id) {
+    sm35_ensure_presets_loaded();
+    if (id && *id) sm35_backend_select(id);
+}
+static void ctx_sm35_config_changed(void) {
+    sm35_backend_set_custom_host(g_settings.sm35_custom_host);
+    sm35_backend_set_bot_policy(g_settings.sm35_bot_matches);
+    sm35_backend_set_match_wait(g_settings.sm35_match_wait);
 }
 static void ctx_shader_status(int *state, int *items) {
     AheadStatus a = shader_ahead_status();
@@ -906,13 +957,13 @@ extern "C" void menu_draw_custom_widget(OptWidgetId widget, const OptContext *ct
         break;
     }
     case OPT_WIDGET_ONLINE_SERVICE:
-        online_service_widget();
+        if (!rt_is_sm35()) online_service_widget();
         break;
     case OPT_WIDGET_COURSE_SOURCE:
-        course_source_rows();
+        if (!rt_is_sm35()) course_source_rows();
         break;
     case OPT_WIDGET_COURSE_PACK:
-        course_pack_rows(false);
+        if (!rt_is_sm35()) course_pack_rows(false);
         break;
     case OPT_WIDGET_LAUNCHER_UPDATES:
         launcher_update_rows();
@@ -921,10 +972,10 @@ extern "C" void menu_draw_custom_widget(OptWidgetId widget, const OptContext *ct
         if (launcher_has_settings()) launcher_files_rows();
         break;
     case OPT_WIDGET_MODS_BROWSER:
-        mods_page();
+        if (!rt_is_sm35()) mods_page();
         break;
     case OPT_WIDGET_MODS_ADVANCED:
-        mods_advanced_rows();
+        if (!rt_is_sm35()) mods_advanced_rows();
         break;
     default:
         break;
@@ -984,6 +1035,14 @@ extern "C" void menu_build_opt_context(OptContext *ctx, OptSurface surface, bool
     ctx->online_rows_available = online_rows_available;
     ctx->has_mods = ctx_has_mods;
     ctx->pad_order_active = input_pad_order_active;
+    ctx->sm35_installed = ctx_sm35_installed;
+    ctx->in_sm35 = ctx_in_sm35;
+    ctx->request_game_switch = ctx_request_game_switch;
+    ctx->request_sm35_setup = ctx_request_sm35_setup;
+    ctx->sm35_server_count = ctx_sm35_server_count;
+    ctx->sm35_server_info = ctx_sm35_server_info;
+    ctx->sm35_server_changed = ctx_sm35_server_changed;
+    ctx->sm35_config_changed = ctx_sm35_config_changed;
 }
 
 static void render_tab_overlay(OptTabId tab, const char *child_id, bool wrap_opt_rows) {
@@ -1003,6 +1062,7 @@ static void tab_mods(void) { render_tab_overlay(OPT_TAB_MODS, "##mods", true); }
 static void tab_online(void) { render_tab_overlay(OPT_TAB_ONLINE, "##online", true); }
 static void tab_advanced(void) { render_tab_overlay(OPT_TAB_ADVANCED, "##advanced", true); }
 static void tab_about(void) { render_tab_overlay(OPT_TAB_CONTROLS, "##controls", false); }
+static void tab_sm35(void) { render_tab_overlay(OPT_TAB_SM35, "##sm35", true); }
 
 // Reboot (runtime/main.c): the game is gone - menu and name dialog close; the ImGui context stays.
 RT_ON_RESET(menu_reset) {
@@ -1111,7 +1171,7 @@ extern "C" int menu_keyboard_run(const char *initial, int max_len, char *out, in
 // first tab, game files and fonts, drawn by launcher.mm).
 static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), float bar_h = 0) {
     // (id: the page; -1 = Prelaunch. Ids are the old ones where a tab stayed: LARECOMP_MENU_TAB and the code below.
-    // 1, the old Audio tab, opens Screen & Sound; 9, the old Quit tab, Advanced: its rows are the bar now.)
+    // 1, the old Audio tab, opens Screen & Sound; 9 is now Mario 35 (OPT_TAB_SM35).)
     struct Tab { const char *name, *shrt; int id; bool on; };
     Tab tabs[12];
     int ntabs = 0;
@@ -1120,11 +1180,13 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), float
     menu_build_opt_context(&tab_ctx, prelaunch ? OPT_SURFACE_LAUNCHER : OPT_SURFACE_OVERLAY, in_game, scale, ctx_request_tab);
     bool have_mods = options_tab_visible(OPT_TAB_MODS, &tab_ctx);
     bool have_online = options_tab_visible(OPT_TAB_ONLINE, &tab_ctx);
+    bool have_sm35 = options_tab_visible(OPT_TAB_SM35, &tab_ctx);
     tabs[ntabs++] = {"Game", "Game", 5, true};
     tabs[ntabs++] = {"Screen & Sound", "Screen", 0, true};
     tabs[ntabs++] = {"Controls", "Controls", 8, true};
     if (have_online) tabs[ntabs++] = {"Online", "Online", 3, true};
     if (have_mods) tabs[ntabs++] = {"Mods", "Mods", 2, true};
+    if (have_sm35) tabs[ntabs++] = {"Mario 35", "Mario 35", OPT_TAB_SM35, true};
     tabs[ntabs++] = {"Advanced", "More", 6, true};
     int cur = 0;  // g_tab / g_tab_request hold ids
     for (int i = 0; i < ntabs; i++) if (tabs[i].id == g_tab) cur = i;
@@ -1132,7 +1194,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), float
     // L/R (or Q/E) switch tabs, skipping greyed-out ones (not while typing: Q / E are letters then, and the on-screen
     // keyboard has the controller)
     if (g_tab_request_ext >= 0) {
-        g_tab_request = g_tab_request_ext == 1 ? 0 : g_tab_request_ext == 9 ? 6 : g_tab_request_ext;
+        g_tab_request = g_tab_request_ext == 1 ? 0 : g_tab_request_ext;
         g_tab_request_ext = -1;
     }
     bool any_popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId), typing = ui_text_busy();
@@ -1234,6 +1296,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), float
                 case 5: tab_game(); break;
                 case 6: tab_advanced(); break;
                 case 8: tab_about(); break;
+                case OPT_TAB_SM35: tab_sm35(); break;
                 }
                 static const char *scroll_test = getenv("LARECOMP_MENU_SCROLL");  // test hook: page scroll, 0..1
                 if (scroll_test) {
@@ -1294,6 +1357,14 @@ static bool bottom_bar(float h) {  // (true: B / Esc went to it - cancelled a qu
         if (bar_button("Resume", green, bh)) set_open(false), ask = 0;
         ImGui::SameLine();
         if (bar_button("Restart game", plain, bh)) ask = 1;
+        if (rt_is_sm35()) {
+            ImGui::SameLine();
+            if (bar_button("Open Recomp Options", plain, bh)) {
+                set_open(false);
+                ingame_options_open();
+                ask = 0;
+            }
+        }
         if (desktop()) {
             ImGui::SameLine();
             if (bar_button("Quit...", plain, bh)) ask = 2;

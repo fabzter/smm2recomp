@@ -8,6 +8,7 @@
 #include <strings.h>
 #include <unistd.h>
 
+#include "../game_registry.h"
 #include "../rt.h"
 
 // A game with a clock of its own (a per-update hook) defines this as true (games/<game>/; weak default: none).
@@ -92,10 +93,11 @@ static void load(void) {
         for (long i = 0; i < n; i++) { memcpy(sticks[nframes], st, sizeof st); frames[nframes++] = b; }
     }
     fclose(f);
+    bool has_game_clock = g_game_pad_clock && rt_is_smm2();
     const char *clk = getenv("RECOMP_PAD_CLOCK");
-    game_clock = clk ? !strcmp(clk, "game") : g_game_pad_clock;
+    game_clock = clk ? !strcmp(clk, "game") : has_game_clock;
     if (clk && strcmp(clk, "game") && strcmp(clk, "frame")) FATAL("[pad] RECOMP_PAD_CLOCK=%s: game or frame\n", clk);
-    if (game_clock && !g_game_pad_clock) FATAL("[pad] RECOMP_PAD_CLOCK=game: this game has no clock hook\n");
+    if (game_clock && !has_game_clock) FATAL("[pad] RECOMP_PAD_CLOCK=game: this game has no clock hook\n");
     const char *st = getenv("RECOMP_PAD_START");
     start_tick = st ? strtoll(st, NULL, 0) : 0;
     const char *h = getenv("RECOMP_PAD_HELD");  // "BUTTON ... LX=n ...": held from before the start (a recorded play's)

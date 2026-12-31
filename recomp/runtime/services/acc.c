@@ -4,6 +4,7 @@
 
 #include "../hle.h"
 #include "../ipc.h"
+#include "../settings.h"
 #include "../net/netcfg.h"
 #include "../net/online.h"
 #include "../net/token.h"
@@ -37,7 +38,17 @@ static void profile(Service *s, IpcReq *req, IpcResp *resp) {
         memset(resp->data, 0, 0x38);
         memcpy(resp->data, g_user_id, 16);
         *(uint64_t *)(resp->data + 16) = 1600000000;
-        put_nickname((char *)resp->data + 24, getenv("RECOMP_USER_NAME") ? getenv("RECOMP_USER_NAME") : "Player");
+        const char *env_name = getenv("RECOMP_USER_NAME");
+        if (env_name && *env_name) {
+            put_nickname((char *)resp->data + 24, env_name);
+        } else if (rt_is_sm35()) {
+            char pname[sizeof g_settings.sm35_player_name];
+            settings_utf8_truncate(pname, sizeof pname,
+                                   g_settings.sm35_player_name[0] ? g_settings.sm35_player_name : "Player", 10);
+            put_nickname((char *)resp->data + 24, pname[0] ? pname : "Player");
+        } else {
+            put_nickname((char *)resp->data + 24, "Player");
+        }
         resp_size(resp, 0x38);
         if (req->cmd == 0 && out_buf(req, 0)) memset((void *)(uintptr_t)out_buf(req, 0)->addr, 0, out_buf(req, 0)->size);
         break;

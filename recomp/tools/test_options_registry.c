@@ -6,6 +6,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "../runtime/game_registry.h"
 #include "../runtime/settings.h"
 #include "../runtime/ui/options_registry.h"
 
@@ -40,6 +41,53 @@ static bool stub_online_avail(void) { return true; }
 static bool stub_has_mods(void) { return true; }
 static bool stub_pad_order(void) { return false; }
 
+static bool g_sm35_installed = true;
+static bool g_in_sm35 = false;
+static int g_switch_calls;
+static int g_last_switch_kind = -1;
+static int g_sm35_setup_calls;
+static int g_sm35_srv_changed_calls;
+static char g_sm35_last_srv[32];
+static int g_sm35_cfg_changed_calls;
+
+static bool stub_sm35_installed(void) { return g_sm35_installed; }
+static bool stub_in_sm35(void) { return g_in_sm35; }
+static void stub_request_game_switch(int kind) { g_switch_calls++; g_last_switch_kind = kind; }
+static void stub_request_sm35_setup(void) { g_sm35_setup_calls++; }
+
+typedef struct {
+    const char *id, *label, *desc;
+    bool supports_bots, supports_custom_host, offline_practice_default;
+} FakeSm35Server;
+
+static const FakeSm35Server kFakeServers[] = {
+    {"local_bots", "Local Bots (Offline)", "Local embedded server.", false, false, true},
+    {"bros35_public", "bros35 Public Server", "Public bros35 server.", true, false, true},
+    {"bros35_custom", "Custom bros35 Server", "Self-hosted bros35 server.", true, true, true},
+    {"community_nex", "Custom Community Server (NEX/TLS)", "Community NEX server.", false, true, false},
+    {"revamped_test", "Revamped (INI)", "Loaded from sm35_servers.ini.", false, false, false},
+};
+
+static int stub_sm35_server_count(void) { return (int)(sizeof kFakeServers / sizeof kFakeServers[0]); }
+static bool stub_sm35_server_info(int idx, const char **id_out, const char **label_out, const char **desc_out,
+                                  bool *supports_bots_out, bool *supports_custom_host_out,
+                                  bool *offline_practice_default_out) {
+    if (idx < 0 || idx >= stub_sm35_server_count()) return false;
+    const FakeSm35Server *s = &kFakeServers[idx];
+    if (id_out) *id_out = s->id;
+    if (label_out) *label_out = s->label;
+    if (desc_out) *desc_out = s->desc;
+    if (supports_bots_out) *supports_bots_out = s->supports_bots;
+    if (supports_custom_host_out) *supports_custom_host_out = s->supports_custom_host;
+    if (offline_practice_default_out) *offline_practice_default_out = s->offline_practice_default;
+    return true;
+}
+static void stub_sm35_server_changed(const char *id) {
+    g_sm35_srv_changed_calls++;
+    snprintf(g_sm35_last_srv, sizeof g_sm35_last_srv, "%s", id ? id : "");
+}
+static void stub_sm35_config_changed(void) { g_sm35_cfg_changed_calls++; }
+
 static OptContext make_ctx(OptSurface surface) {
     OptContext ctx = {0};
     ctx.in_game = true;
@@ -60,6 +108,14 @@ static OptContext make_ctx(OptSurface surface) {
     ctx.online_rows_available = stub_online_avail;
     ctx.has_mods = stub_has_mods;
     ctx.pad_order_active = stub_pad_order;
+    ctx.sm35_installed = stub_sm35_installed;
+    ctx.in_sm35 = stub_in_sm35;
+    ctx.request_game_switch = stub_request_game_switch;
+    ctx.request_sm35_setup = stub_request_sm35_setup;
+    ctx.sm35_server_count = stub_sm35_server_count;
+    ctx.sm35_server_info = stub_sm35_server_info;
+    ctx.sm35_server_changed = stub_sm35_server_changed;
+    ctx.sm35_config_changed = stub_sm35_config_changed;
     return ctx;
 }
 
@@ -68,6 +124,8 @@ typedef struct {
     const char *labels[256];
     const char *hints[256];
     bool disabled[256];
+    int nchoices[256];
+    const char *choice_last[256];
     int count;
 } EnumList;
 
@@ -78,6 +136,8 @@ static void enum_cb(const OptDesc *desc, const OptResolvedMeta *meta, void *user
         list->labels[list->count] = meta->label;
         list->hints[list->count] = meta->hint;
         list->disabled[list->count] = meta->disabled;
+        list->nchoices[list->count] = meta->nchoices;
+        list->choice_last[list->count] = (meta->choices && meta->nchoices > 0) ? meta->choices[meta->nchoices - 1] : NULL;
         list->count++;
     }
 }
@@ -92,7 +152,7 @@ static void test_unique_ids_and_tabs(void) {
     OptContext ctx = make_ctx(OPT_SURFACE_OVERLAY);
     g_settings.native_view = true;
     static const OptTabId tabs[] = {OPT_TAB_GAME, OPT_TAB_SCREEN, OPT_TAB_CONTROLS,
-                                    OPT_TAB_ONLINE, OPT_TAB_MODS, OPT_TAB_ADVANCED};
+                                    OPT_TAB_ONLINE, OPT_TAB_MODS, OPT_TAB_SM35, OPT_TAB_ADVANCED};
     const char *seen[512];
     int nseen = 0;
     for (size_t t = 0; t < sizeof tabs / sizeof tabs[0]; t++) {
@@ -359,6 +419,134 @@ static void test_jump_to_screen_and_duplicate_id(void) {
     CHECK(reason && !strcmp(reason, "Language"), "TLS reason pointer survives clear without use-after-clear");
 }
 
+static void test_sm35_tab_in_smm2_installed_vs_missing(void) {
+    CHECK(OPT_TAB_SM35 == 9, "OPT_TAB_SM35 enum value is 9 (got %d)", OPT_TAB_SM35);
+    OptContext ctx = make_ctx(OPT_SURFACE_INGAME);
+
+    // Installed in SMM2: Play button switches to GAME_KIND_SM35; changing Server does not flag SMM2 restart
+    g_in_sm35 = false;
+    g_sm35_installed = true;
+    g_switch_calls = 0;
+    g_last_switch_kind = -1;
+    g_sm35_setup_calls = 0;
+    EnumList l = {0};
+    options_enumerate_tab(OPT_TAB_SM35, &ctx, enum_cb, &l);
+    CHECK(find_idx(&l, "sm35.play") >= 0, "sm35.play visible when installed in SMM2");
+    CHECK(find_idx(&l, "sm35.setup") < 0, "sm35.setup hidden when installed");
+    CHECK(find_idx(&l, "sm35.return_smm2") < 0, "sm35.return_smm2 hidden in SMM2");
+
+    MockState play = {.target_label = "Play Super Mario Bros. 35"};
+    options_render_tab(OPT_TAB_SM35, &ctx, &kMockPresenter, &play);
+    CHECK(play.mutated && g_switch_calls == 1 && g_last_switch_kind == GAME_KIND_SM35,
+          "Play button called request_game_switch(GAME_KIND_SM35)");
+
+    options_clear_restart_needed();
+    snprintf(g_settings.sm35_server, sizeof g_settings.sm35_server, "bros35_public");
+    g_sm35_srv_changed_calls = 0;
+    MockState srv = {.target_label = "Server", .next_int = 0};  // local_bots
+    options_render_tab(OPT_TAB_SM35, &ctx, &kMockPresenter, &srv);
+    CHECK(srv.mutated && !strcmp(g_settings.sm35_server, "local_bots"), "Server switched to local_bots");
+    CHECK(!options_restart_needed(NULL), "changing Server while in SMM2 does not flag restart");
+    CHECK(g_sm35_srv_changed_calls == 1 && !strcmp(g_sm35_last_srv, "local_bots"), "sm35_server_changed notified");
+
+    // Missing in SMM2: Setup button calls request_sm35_setup()
+    g_sm35_installed = false;
+    memset(&l, 0, sizeof l);
+    options_enumerate_tab(OPT_TAB_SM35, &ctx, enum_cb, &l);
+    CHECK(find_idx(&l, "sm35.setup") >= 0, "sm35.setup visible when missing");
+    CHECK(find_idx(&l, "sm35.play") < 0, "sm35.play hidden when missing");
+
+    MockState setup = {.target_label = "Set up Super Mario Bros. 35..."};
+    options_render_tab(OPT_TAB_SM35, &ctx, &kMockPresenter, &setup);
+    CHECK(setup.mutated && g_sm35_setup_calls == 1, "Setup button called request_sm35_setup()");
+}
+
+static void test_sm35_tab_in_sm35_and_conditional_rows(void) {
+    OptContext ctx = make_ctx(OPT_SURFACE_INGAME);
+    g_in_sm35 = true;
+    g_sm35_installed = true;
+    g_switch_calls = 0;
+    g_last_switch_kind = -1;
+
+    CHECK(!options_tab_visible(OPT_TAB_MODS, &ctx), "OPT_TAB_MODS hidden inside SM35");
+    CHECK(!options_tab_visible(OPT_TAB_ONLINE, &ctx), "OPT_TAB_ONLINE hidden inside SM35");
+    CHECK(options_tab_visible(OPT_TAB_SM35, &ctx), "OPT_TAB_SM35 visible inside SM35");
+    CHECK(options_tab_visible(OPT_TAB_SCREEN, &ctx), "OPT_TAB_SCREEN visible inside SM35");
+    CHECK(options_tab_visible(OPT_TAB_CONTROLS, &ctx), "OPT_TAB_CONTROLS visible inside SM35");
+    CHECK(options_tab_visible(OPT_TAB_ADVANCED, &ctx), "OPT_TAB_ADVANCED visible inside SM35");
+
+    EnumList adv = {0};
+    options_enumerate_tab(OPT_TAB_ADVANCED, &ctx, enum_cb, &adv);
+    CHECK(find_idx(&adv, "advanced.mods_rows") < 0, "advanced.mods_rows hidden inside SM35");
+
+    // Top action returns to SMM2
+    EnumList l = {0};
+    options_enumerate_tab(OPT_TAB_SM35, &ctx, enum_cb, &l);
+    CHECK(find_idx(&l, "sm35.return_smm2") >= 0, "Return to SMM2 visible in SM35");
+    CHECK(find_idx(&l, "sm35.play") < 0 && find_idx(&l, "sm35.setup") < 0, "Play/Setup hidden in SM35");
+    int si = find_idx(&l, "sm35.server");
+    CHECK(si >= 0 && l.nchoices[si] == 5 && l.choice_last[si] && !strcmp(l.choice_last[si], "Revamped (INI)"),
+          "Server choice row includes dynamic sm35_servers.ini preset (n=%d, last=%s)",
+          si >= 0 ? l.nchoices[si] : -1, si >= 0 && l.choice_last[si] ? l.choice_last[si] : "NULL");
+
+    MockState ret = {.target_label = "Return to Super Mario Maker 2"};
+    options_render_tab(OPT_TAB_SM35, &ctx, &kMockPresenter, &ret);
+    CHECK(ret.mutated && g_switch_calls == 1 && g_last_switch_kind == GAME_KIND_SMM2,
+          "Return button called request_game_switch(GAME_KIND_SMM2)");
+
+    // Conditional rows for bros35_custom: Server Address + Bot Matches + Wait for Players
+    snprintf(g_settings.sm35_server, sizeof g_settings.sm35_server, "bros35_custom");
+    memset(&l, 0, sizeof l);
+    options_enumerate_tab(OPT_TAB_SM35, &ctx, enum_cb, &l);
+    CHECK(find_idx(&l, "sm35.custom_host") >= 0, "bros35_custom reveals Server Address");
+    CHECK(find_idx(&l, "sm35.bot_matches") >= 0 && find_idx(&l, "sm35.match_wait") >= 0,
+          "bros35_custom shows Bot Matches & Wait for Players");
+
+    // Conditional rows for community_nex: Server Address shown, Bot Matches & Wait hidden
+    snprintf(g_settings.sm35_server, sizeof g_settings.sm35_server, "community_nex");
+    memset(&l, 0, sizeof l);
+    options_enumerate_tab(OPT_TAB_SM35, &ctx, enum_cb, &l);
+    CHECK(find_idx(&l, "sm35.custom_host") >= 0, "community_nex reveals Server Address");
+    CHECK(find_idx(&l, "sm35.bot_matches") < 0 && find_idx(&l, "sm35.match_wait") < 0,
+          "community_nex hides Bot Matches & Wait for Players");
+
+    // Conditional rows for local_bots: all three hidden
+    snprintf(g_settings.sm35_server, sizeof g_settings.sm35_server, "local_bots");
+    memset(&l, 0, sizeof l);
+    options_enumerate_tab(OPT_TAB_SM35, &ctx, enum_cb, &l);
+    CHECK(find_idx(&l, "sm35.custom_host") < 0 && find_idx(&l, "sm35.bot_matches") < 0 &&
+          find_idx(&l, "sm35.match_wait") < 0, "local_bots hides Server Address, Bot Matches, Wait");
+
+    // Conditional rows for bros35_public: Server Address hidden, Bot Matches & Wait shown
+    snprintf(g_settings.sm35_server, sizeof g_settings.sm35_server, "bros35_public");
+    memset(&l, 0, sizeof l);
+    options_enumerate_tab(OPT_TAB_SM35, &ctx, enum_cb, &l);
+    CHECK(find_idx(&l, "sm35.custom_host") < 0, "bros35_public hides Server Address");
+    CHECK(find_idx(&l, "sm35.bot_matches") >= 0 && find_idx(&l, "sm35.match_wait") >= 0,
+          "bros35_public shows Bot Matches & Wait for Players");
+
+    // Changing Server inside SM35 flags options_restart_needed()
+    options_clear_restart_needed();
+    g_sm35_srv_changed_calls = 0;
+    MockState srv = {.target_label = "Server", .next_int = 4};  // revamped_test
+    options_render_tab(OPT_TAB_SM35, &ctx, &kMockPresenter, &srv);
+    const char *reason = NULL;
+    CHECK(srv.mutated && !strcmp(g_settings.sm35_server, "revamped_test"), "Server changed to revamped_test");
+    CHECK(options_restart_needed(&reason) && reason && !strcmp(reason, "Server"),
+          "changing Server in SM35 flags restart needed (reason=%s)", reason ? reason : "NULL");
+    CHECK(g_sm35_srv_changed_calls == 1 && !strcmp(g_sm35_last_srv, "revamped_test"), "sm35_server_changed called");
+
+    // Changing Bot Matches notifies config callback
+    snprintf(g_settings.sm35_server, sizeof g_settings.sm35_server, "bros35_public");
+    g_sm35_cfg_changed_calls = 0;
+    MockState bm = {.target_label = "Bot Matches", .next_int = 2};
+    options_render_tab(OPT_TAB_SM35, &ctx, &kMockPresenter, &bm);
+    CHECK(bm.mutated && g_settings.sm35_bot_matches == 2 && g_sm35_cfg_changed_calls == 1,
+          "Bot Matches updated and notified config callback");
+
+    g_in_sm35 = false;
+}
+
 int main(void) {
     char path[] = "/tmp/test_opt_reg_XXXXXX";
     int fd = mkstemp(path);
@@ -373,6 +561,8 @@ int main(void) {
     test_settings_save_and_fullscreen_cb();
     test_upscaler_hint_and_pad_order();
     test_jump_to_screen_and_duplicate_id();
+    test_sm35_tab_in_smm2_installed_vs_missing();
+    test_sm35_tab_in_sm35_and_conditional_rows();
 
     unlink(path);
     if (failures) {

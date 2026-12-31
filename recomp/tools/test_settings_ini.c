@@ -58,8 +58,35 @@ static int rumble_readback(int want) {
     return !g_settings.rumble && g_settings.rumble_strength == want ? 0 : 1;
 }
 
+static int sm35_roundtrip_check(int mode) {
+    settings_load();
+    if (mode == 0) {
+        if (strcmp(g_settings.sm35_server, "revamped") != 0) return 10;
+        if (strcmp(g_settings.sm35_custom_host, "play.example.com:42400") != 0) return 11;
+        if (g_settings.sm35_bot_matches != 2) return 12;
+        if (g_settings.sm35_match_wait != 45) return 13;
+        if (g_settings.sm35_practice_offline) return 14;
+        if (strcmp(g_settings.sm35_player_name, "SuperMario") != 0) return 15;
+        return 0;
+    }
+    if (mode == 1) {
+        // Clamping, "always", empty custom host, and multi-byte UTF-8 truncation (10 chars = 30 bytes)
+        if (strcmp(g_settings.sm35_custom_host, "") != 0) return 20;
+        if (g_settings.sm35_bot_matches != 1) return 21;
+        if (g_settings.sm35_match_wait != 60) return 22;
+        if (strcmp(g_settings.sm35_player_name, "あいうえおかきくけこ") != 0) return 23;
+        return 0;
+    }
+    // Lower clamp (1 -> 5) and empty player_name -> "Player"
+    if (g_settings.sm35_match_wait != 5) return 30;
+    if (g_settings.sm35_bot_matches != 0) return 31;
+    if (strcmp(g_settings.sm35_player_name, "Player") != 0) return 32;
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "--rumble")) return rumble_readback(atoi(argv[2]));
+    if (argc == 3 && !strcmp(argv[1], "--sm35")) return sm35_roundtrip_check(atoi(argv[2]));
     const char *argv0 = argv[0];
     char path[] = "/tmp/test_settings_ini_XXXXXX";
     int fd = mkstemp(path);
@@ -86,12 +113,26 @@ int main(int argc, char **argv) {
     // (the leftovers are still read, so nothing about them breaks a load)
     CHECK(g_settings.aspect == ASPECT_ORIGINAL && g_settings.cheat_hearts && !strcmp(g_settings.rando_seed, "seed one"),
           "the leftover keys were read");
+    // SM35 defaults on a legacy smm2.ini without any sm35_* lines
+    CHECK(!strcmp(g_settings.sm35_server, "bros35_public"), "sm35_server default (got %s)", g_settings.sm35_server);
+    CHECK(!strcmp(g_settings.sm35_custom_host, ""), "sm35_custom_host default (got %s)", g_settings.sm35_custom_host);
+    CHECK(g_settings.sm35_bot_matches == 0, "sm35_bot_matches default (%d)", g_settings.sm35_bot_matches);
+    CHECK(g_settings.sm35_match_wait == 30, "sm35_match_wait default (%d)", g_settings.sm35_match_wait);
+    CHECK(g_settings.sm35_practice_offline, "sm35_practice_offline default");
+    CHECK(!strcmp(g_settings.sm35_player_name, "Player"), "sm35_player_name default (got %s)", g_settings.sm35_player_name);
+
     settings_save();
     f = fopen(path, "r");
     char text[8192] = "";
     size_t n = f ? fread(text, 1, sizeof text - 1, f) : 0;
     text[n] = 0;
     if (f) fclose(f);
+    CHECK(strstr(text, "\nsm35_server = bros35_public\n"), "default sm35_server written");
+    CHECK(strstr(text, "\nsm35_custom_host = \n"), "default sm35_custom_host written");
+    CHECK(strstr(text, "\nsm35_bot_matches = auto\n"), "default sm35_bot_matches written");
+    CHECK(strstr(text, "\nsm35_match_wait = 30\n"), "default sm35_match_wait written");
+    CHECK(strstr(text, "\nsm35_practice_offline = 1\n"), "default sm35_practice_offline written");
+    CHECK(strstr(text, "\nsm35_player_name = Player\n"), "default sm35_player_name written");
     for (size_t i = 0; i < sizeof KEPT / sizeof *KEPT; i++) {
         char line[96];
         snprintf(line, sizeof line, "\n%s\n", KEPT[i]);
@@ -152,6 +193,53 @@ int main(int argc, char **argv) {
         waitpid(pid, &st, 0);
         CHECK(pid > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0,
               k ? "an unknown rumble strength not read as Medium" : "rumble off / High not read back");
+    }
+    // Round-trip save/load of all 6 sm35_* keys, UTF-8 truncation, clamping, and empty-value handling
+    strlcpy(g_settings.sm35_server, "revamped", sizeof g_settings.sm35_server);
+    strlcpy(g_settings.sm35_custom_host, "play.example.com:42400", sizeof g_settings.sm35_custom_host);
+    g_settings.sm35_bot_matches = 2;
+    g_settings.sm35_match_wait = 45;
+    g_settings.sm35_practice_offline = false;
+    strlcpy(g_settings.sm35_player_name, "SuperMario35X", sizeof g_settings.sm35_player_name);
+    settings_save();
+    f = fopen(path, "r");
+    n = f ? fread(text, 1, sizeof text - 1, f) : 0;
+    text[n] = 0;
+    if (f) fclose(f);
+    CHECK(strstr(text, "\nsm35_server = revamped\n"), "sm35_server saved");
+    CHECK(strstr(text, "\nsm35_custom_host = play.example.com:42400\n"), "sm35_custom_host saved");
+    CHECK(strstr(text, "\nsm35_bot_matches = players\n"), "sm35_bot_matches = players saved");
+    CHECK(strstr(text, "\nsm35_match_wait = 45\n"), "sm35_match_wait saved");
+    CHECK(strstr(text, "\nsm35_practice_offline = 0\n"), "sm35_practice_offline = 0 saved");
+    CHECK(strstr(text, "\nsm35_player_name = SuperMario\n"), "sm35_player_name truncated to 10 chars on save");
+
+    for (int mode = 0; mode < 3; mode++) {
+        if (mode == 1) {
+            f = fopen(path, "w");
+            fputs("sm35_custom_host = \n"
+                  "sm35_bot_matches = always\n"
+                  "sm35_match_wait = 120\n"
+                  "sm35_player_name = あいうえおかきくけこさ\n", f);
+            fclose(f);
+        } else if (mode == 2) {
+            f = fopen(path, "w");
+            fputs("sm35_bot_matches = bogus\n"
+                  "sm35_match_wait = 1\n"
+                  "sm35_player_name = \n", f);
+            fclose(f);
+        }
+        fflush(stdout);
+        pid_t pid = fork();
+        if (pid == 0) {
+            char m[8];
+            snprintf(m, sizeof m, "%d", mode);
+            execl(argv0, argv0, "--sm35", m, (char *)NULL);
+            _exit(3);
+        }
+        int st = 1;
+        waitpid(pid, &st, 0);
+        CHECK(pid > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0,
+              "sm35 roundtrip mode %d failed (exit %d)", mode, WIFEXITED(st) ? WEXITSTATUS(st) : -1);
     }
     unlink(path);
     printf(failures ? "FAILURES\n" : "ALL PASS\n");

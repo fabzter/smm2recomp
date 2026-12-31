@@ -38,6 +38,12 @@ Settings g_settings = {
     .frame_gen = FRAMEGEN_OFF,
     .rumble = true,         // (#158: on, at Medium - the game only vibrates for impacts and the like, as on a Switch)
     .rumble_strength = 1,
+    .sm35_server = "bros35_public",
+    .sm35_custom_host = "",
+    .sm35_bot_matches = 0,
+    .sm35_match_wait = 30,
+    .sm35_practice_offline = true,
+    .sm35_player_name = "Player",
 };
 
 const char *const g_theme_names[N_THEMES] = {"Default", "NES"};
@@ -84,6 +90,44 @@ const char *settings_language_name(void) {
     for (int i = 0; i < N_LANGUAGES; i++)
         if (!strcmp(c, g_language_codes[i])) return g_language_names[i];
     return "English";
+}
+
+void settings_utf8_truncate(char *dst, size_t dst_cap, const char *src, size_t max_chars) {
+    if (!dst || dst_cap == 0) return;
+    if (!src) { dst[0] = 0; return; }
+    size_t i = 0, chars = 0, last_char_end = 0;
+    while (src[i] && i < dst_cap - 1) {
+        unsigned char c = (unsigned char)src[i];
+        if ((c & 0xC0) != 0x80) {
+            last_char_end = i;
+            if (chars == max_chars) {
+                i = last_char_end;
+                break;
+            }
+            chars++;
+        }
+        i++;
+    }
+    if (src[i] && ((unsigned char)src[i] & 0xC0) == 0x80) {
+        i = last_char_end;
+    }
+    memcpy(dst, src, i);
+    dst[i] = 0;
+}
+
+static void trim_cr_ws(char *s) {
+    size_t n = strlen(s);
+    while (n && (s[n - 1] == '\r' || s[n - 1] == ' ' || s[n - 1] == '\t')) s[--n] = 0;
+}
+
+static int parse_sm35_bot_mode(const char *val) {
+    if (!strcmp(val, "always") || !strcmp(val, "1")) return 1;
+    if (!strcmp(val, "players") || !strcmp(val, "2")) return 2;
+    return 0;
+}
+
+static int clamp_sm35_match_wait(int w) {
+    return w < 5 ? 5 : w > 60 ? 60 : w;
 }
 
 void settings_load(void) {
@@ -181,6 +225,28 @@ void settings_load(void) {
         else if (!strcmp(key, "rumble")) g_settings.rumble = atoi(val) != 0;
         else if (!strcmp(key, "rumble_strength"))
             g_settings.rumble_strength = !strcmp(val, "low") ? 0 : !strcmp(val, "high") ? 2 : 1;
+        else if (!strcmp(key, "sm35_server")) {
+            if (sscanf(line, " %63[^= ] = %127[^\n]", key, val) != 2) val[0] = 0;
+            trim_cr_ws(val);
+            strlcpy(g_settings.sm35_server, val[0] ? val : "bros35_public", sizeof g_settings.sm35_server);
+        } else if (!strcmp(key, "sm35_custom_host")) {
+            if (sscanf(line, " %63[^= ] = %127[^\n]", key, val) != 2) val[0] = 0;
+            trim_cr_ws(val);
+            strlcpy(g_settings.sm35_custom_host, val, sizeof g_settings.sm35_custom_host);
+        } else if (!strcmp(key, "sm35_bot_matches")) {
+            trim_cr_ws(val);
+            g_settings.sm35_bot_matches = parse_sm35_bot_mode(val);
+        } else if (!strcmp(key, "sm35_match_wait")) {
+            g_settings.sm35_match_wait = clamp_sm35_match_wait(atoi(val));
+        } else if (!strcmp(key, "sm35_practice_offline")) {
+            g_settings.sm35_practice_offline = atoi(val) != 0;
+        } else if (!strcmp(key, "sm35_player_name")) {
+            if (sscanf(line, " %63[^= ] = %127[^\n]", key, val) != 2) val[0] = 0;
+            trim_cr_ws(val);
+            settings_utf8_truncate(g_settings.sm35_player_name, sizeof g_settings.sm35_player_name, val, 10);
+            if (!g_settings.sm35_player_name[0])
+                strlcpy(g_settings.sm35_player_name, "Player", sizeof g_settings.sm35_player_name);
+        }
         else bind_settings_load(key, val);  // bind_pad_* / bind_key_*: runtime/hle/bindings.c
     }
     fclose(f);
@@ -188,6 +254,15 @@ void settings_load(void) {
     if (!aspect_key) g_settings.aspect_asked = true;  // (likewise: the aspect ratio was chosen already)
     if (g_settings.volume < 0) g_settings.volume = 0;
     if (g_settings.volume > 2) g_settings.volume = 2;
+    if (!g_settings.sm35_server[0]) strlcpy(g_settings.sm35_server, "bros35_public", sizeof g_settings.sm35_server);
+    if (g_settings.sm35_bot_matches < 0 || g_settings.sm35_bot_matches > 2) g_settings.sm35_bot_matches = 0;
+    g_settings.sm35_match_wait = clamp_sm35_match_wait(g_settings.sm35_match_wait);
+    if (!g_settings.sm35_player_name[0]) strlcpy(g_settings.sm35_player_name, "Player", sizeof g_settings.sm35_player_name);
+    else {
+        char tmp[sizeof g_settings.sm35_player_name];
+        settings_utf8_truncate(tmp, sizeof tmp, g_settings.sm35_player_name, 10);
+        strlcpy(g_settings.sm35_player_name, tmp[0] ? tmp : "Player", sizeof g_settings.sm35_player_name);
+    }
     const char *si = getenv("RECOMP_SKIP_INTRO");
     if (si) g_settings.skip_intro = atoi(si) != 0;
     LOG("[settings] loaded %s\n", SETTINGS_FILE);
@@ -261,6 +336,19 @@ void settings_save(void) {
             g_settings.diff_hero);
     fprintf(f, "tunic = %s\nhearts = %s\n", g_tunic_colours[g_settings.tunic], g_heart_colours[g_settings.hearts]);
 #endif
+    static const char *const bot_modes[] = {"auto", "always", "players"};
+    int bm = g_settings.sm35_bot_matches >= 0 && g_settings.sm35_bot_matches <= 2 ? g_settings.sm35_bot_matches : 0;
+    int mw = clamp_sm35_match_wait(g_settings.sm35_match_wait);
+    char pname[sizeof g_settings.sm35_player_name];
+    settings_utf8_truncate(pname, sizeof pname,
+                           g_settings.sm35_player_name[0] ? g_settings.sm35_player_name : "Player", 10);
+    if (!pname[0]) strlcpy(pname, "Player", sizeof pname);
+    fprintf(f, "sm35_server = %s\n", g_settings.sm35_server[0] ? g_settings.sm35_server : "bros35_public");
+    fprintf(f, "sm35_custom_host = %s\n", g_settings.sm35_custom_host);
+    fprintf(f, "sm35_bot_matches = %s\n", bot_modes[bm]);
+    fprintf(f, "sm35_match_wait = %d\n", mw);
+    fprintf(f, "sm35_practice_offline = %d\n", g_settings.sm35_practice_offline ? 1 : 0);
+    fprintf(f, "sm35_player_name = %s\n", pname);
     bind_settings_save(f);
 #ifdef GAME_LA_SETTINGS
     fprintf(f, "rando_seed = %s\n", g_settings.rando_seed);

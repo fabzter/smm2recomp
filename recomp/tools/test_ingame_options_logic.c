@@ -175,6 +175,37 @@ static void test_zl_held_before_visible_does_not_open(void) {
     CHECK(a == INGAME_ACT_OPENED && st.open, "fresh ZL press opens In-Game Options");
 }
 
+static void test_sm35_chord_toggle_and_guards(void) {
+    IngameInputState st = {0};
+
+    // Ignored outside SM35
+    IngameLogicAction a = ingame_logic_sm35_chord(&st, true, true, true, false, 100, false);
+    CHECK(a == INGAME_ACT_PASS && !st.open, "L+R+Minus ignored in SMM2");
+
+    // Release chord, then ignored while F1 overlay is open
+    ingame_logic_sm35_chord(&st, false, false, false, true, 120, false);
+    a = ingame_logic_sm35_chord(&st, true, true, true, true, 140, true);
+    CHECK(a == INGAME_ACT_PASS && !st.open, "L+R+Minus ignored while F1 overlay open");
+
+    // Partial chord does not open
+    ingame_logic_sm35_chord(&st, false, false, false, true, 150, false);
+    CHECK(ingame_logic_sm35_chord(&st, true, true, false, true, 160, false) == INGAME_ACT_PASS && !st.open,
+          "L+R without Minus does not open");
+
+    // Full L+R+Minus opens inside SM35
+    a = ingame_logic_sm35_chord(&st, true, true, true, true, 180, false);
+    CHECK(a == INGAME_ACT_OPENED && st.open, "L+R+Minus opens Recomp Options in SM35");
+
+    // Holding chord does not immediately re-close
+    a = ingame_logic_sm35_chord(&st, true, true, true, true, 200, false);
+    CHECK(a == INGAME_ACT_PASS && st.open, "held L+R+Minus does not re-toggle");
+
+    // Releasing one button and pressing chord again closes it
+    ingame_logic_sm35_chord(&st, true, true, false, true, 220, false);
+    a = ingame_logic_sm35_chord(&st, true, true, true, true, 240, false);
+    CHECK(a == INGAME_ACT_CLOSED && !st.open, "fresh L+R+Minus closes Recomp Options in SM35");
+}
+
 int main(void) {
     test_post_close_debounce_holds_until_release();
     test_f1_mutual_exclusion();
@@ -183,6 +214,7 @@ int main(void) {
     test_pre_cancel_while_open_and_touch();
     test_controller_prompt_glyphs();
     test_zl_held_before_visible_does_not_open();
+    test_sm35_chord_toggle_and_guards();
     if (failures) {
         printf("%d FAILURE(S)\n", failures);
         return 1;

@@ -190,6 +190,29 @@ bool ingame_logic_pre_cancel_event(IngameInputState *st, bool is_down, bool is_u
     return false;
 }
 
+IngameLogicAction ingame_logic_sm35_chord(IngameInputState *st, bool l_down, bool r_down, bool minus_down,
+                                          bool in_sm35, uint64_t now_ms, bool f1_open) {
+    if (!st) return INGAME_ACT_PASS;
+    st->chord_l_down = l_down;
+    st->chord_r_down = r_down;
+    st->chord_minus_down = minus_down;
+    if (!l_down || !r_down || !minus_down) {
+        st->chord_fired = false;
+        return INGAME_ACT_PASS;
+    }
+    if (st->chord_fired || !in_sm35 || f1_open) return INGAME_ACT_PASS;
+    if (!st->open && ingame_logic_capturing(st, now_ms)) return INGAME_ACT_PASS;
+    st->chord_fired = true;
+    if (st->open) {
+        ingame_logic_close(st, now_ms, st->cancel_held);
+        return INGAME_ACT_CLOSED;
+    }
+    st->btn_focused = false;
+    st->post_close_debounce = false;
+    st->open = true;
+    return INGAME_ACT_OPENED;
+}
+
 const char *ingame_glyph_confirm(int fam, bool ab_swap) {
     if (fam == 1) return ab_swap ? "A" : "B";
     if (fam == 2) return ab_swap ? "X" : "O";
