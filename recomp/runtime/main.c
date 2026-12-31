@@ -352,6 +352,8 @@ int main(int argc, char **argv) {
         if (launcher_needed(boot_root, setup)) launcher_run(boot_root);
         else launcher_boot_env();
         setup = false;
+        gd = rt_active_game();
+        boot_root = (has_cli_root && gd->kind == primary_game) ? root : gd->extracted_dir;
 #ifndef RECOMP_HEADLESS
         { extern SDL_Window *ui_window(void); SDL_Window *w = ui_window(); if (w) SDL_SetWindowTitle(w, gd->title); }
 #endif

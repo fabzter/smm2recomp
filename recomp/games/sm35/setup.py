@@ -30,6 +30,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -392,8 +393,8 @@ def need_space(where, need):
                          'Free some space on the drive with the data folder and try again.')
 
 
-def extract_containers(files, hac, stage):
-    """NSP / XCI files -> {'exefs': dir, 'romfs': dir, 'found': [...]} in stage (RomFS patched by the update)."""
+def find_titles(files, hac, stage):
+    """Inspect NSP / XCI containers and validate SMB35 base + v1.0.2 update metadata."""
     base = upd = None
     found = []
     for path in files:
@@ -427,6 +428,12 @@ def extract_containers(files, hac, stage):
         raise SetupError('WRONG_VERSION', f'These game files are version '
                          f'{versions.display_version(versions.BASE_TITLE_ID, base[1]["version"])}',
                          'The recomp needs version 1.0.2: also choose the 1.0.2 update\'s NSP.')
+    return base, upd, found
+
+
+def extract_containers(files, hac, stage):
+    """NSP / XCI files -> {'exefs': dir, 'romfs': dir, 'found': [...]} in stage (RomFS patched by the update)."""
+    base, upd, _ = find_titles(files, hac, stage)
     os.makedirs(stage, exist_ok=True)
     bpath, bt = base
     bname, boff, bsize = bt['program']
@@ -588,17 +595,82 @@ def setup_from_sources(sources, out, keys, hactool, check_hashes=True):
     say('done')
 
 
+def check_sources(sources, keys, hactool, check_hashes=True):
+    """Validate SM35 sources without extracting full RomFS/ExeFS."""
+    exefs, romfs, containers = scan_sources(sources)
+    good = [d for d in exefs if exefs_version(d) == '1.0.2']
+    if good and romfs:
+        ex = good[0]
+        if check_hashes:
+            check_exefs(ex)
+        else:
+            for name in EXEFS_FILES:
+                p = os.path.join(ex, name)
+                if not os.path.isfile(p):
+                    raise SetupError('MISSING', f'{name} is missing from the ExeFS folder {ex}',
+                                     'Extract the 1.0.2 update\'s ExeFS there.')
+        files = set()
+        for d in romfs:
+            for root, dirs, fs in os.walk(d, followlinks=True):
+                dirs[:] = [x for x in dirs if not x.startswith('.')]
+                rel = os.path.relpath(root, d)
+                for fn in fs:
+                    if not fn.startswith('.'):
+                        files.add(os.path.join(rel, fn) if rel != '.' else fn)
+        n = len(files)
+        if n < versions.ROMFS_MIN_FILES:
+            raise SetupError('ROMFS_SMALL', f'The game data has only {n} files',
+                             'The RomFS looks incomplete: extract it again (the whole RomFS of the game with the update).')
+        say('found', 'ExeFS: Super Mario Bros. 35 1.0.2' + (' (build ids and hashes match)' if check_hashes else ' (build ids match)'))
+        say('found', f'RomFS: {n} files')
+        say('done')
+        return
+    if containers:
+        hac = Hactool(hactool, keys)
+        with tempfile.TemporaryDirectory(prefix='sm35-check-') as stage:
+            find_titles(containers, hac, stage)
+        say('done')
+        return
+    if good and not romfs:
+        raise SetupError('NO_ROMFS', 'No game data (RomFS) found in the chosen files',
+                         'Also choose the folder of the extracted RomFS (it holds Archive, Dat, stream).')
+    vers = sorted({exefs_version(d) or 'unknown' for d in exefs})
+    if exefs and vers != ['unknown']:
+        raise SetupError('WRONG_VERSION', f'These game files are version {", ".join(vers)}',
+                         'The recomp needs version 1.0.2: add the 1.0.2 update (its NSP, or its extracted ExeFS '
+                         'and RomFS).')
+    raise SetupError('NO_EXEFS', 'No game code (ExeFS) found in the chosen files',
+                     'Choose the game\'s NSP / XCI with its 1.0.2 update NSP, or the folders of the extracted '
+                     'ExeFS (main, sdk, subsdk0, subsdk1, rtld, main.npdm) and RomFS.')
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--base-romfs')
     ap.add_argument('--update-exefs')
     ap.add_argument('--update-romfs')
     ap.add_argument('--source', action='append', default=[])
+    ap.add_argument('--check', action='store_true')
     ap.add_argument('--keys')
     ap.add_argument('--hactool')
     ap.add_argument('--no-hash-check', action='store_true')  # (development: a modified ExeFS)
-    ap.add_argument('--out', required=True)
+    ap.add_argument('--out', default=None)
     a = ap.parse_args()
+    if a.check:
+        if not a.source:
+            ap.error('--check requires --source')
+        try:
+            check_sources(a.source, a.keys, a.hactool, not a.no_hash_check)
+        except SetupError as e:
+            say('error', f'{e.code}\t{e.what}\t{e.hint}')
+            sys.exit(1)
+        except OSError as e:
+            code = 'DISK' if getattr(e, 'errno', 0) == 28 else 'IO'
+            say('error', f'{code}\t{masked(str(e))}\tCheck the disk and the files, then try again.')
+            sys.exit(1)
+        return
+    if not a.out:
+        ap.error('--out is required')
     if a.source:
         try:
             setup_from_sources(a.source, a.out, a.keys, a.hactool, not a.no_hash_check)

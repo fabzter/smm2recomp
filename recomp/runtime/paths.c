@@ -16,6 +16,7 @@
 #include <windows.h>
 #endif
 
+#include "game_registry.h"
 #include "gamelib.h"
 #include "paths.h"
 #include "platform.h"
@@ -179,18 +180,35 @@ bool rt_resource(const char *name, const char *dev_rel, char *out, size_t n) {
 static const char *const GAME_FILES[] = {"exefs", "romfs", "romfs.bin", GAMELIB_NAME, GAMELIB_NAME ".id", ".gamebuild",
                                          ".extract", "extract.log", "xci_secure", "nso_raw", "update_pfs", ".DS_Store"};
 
-// game_dir must be <data root>/extracted, a real folder (a dev worktree's symlinked extracted/ is refused)
+static bool known_game_file(const char *name) {
+    for (size_t i = 0; i < sizeof GAME_FILES / sizeof *GAME_FILES; i++)
+        if (!strcmp(name, GAME_FILES[i])) return true;
+    for (int k = 0; k < GAME_KIND_COUNT; k++) {
+        const GameDescriptor *d = rt_game_desc((GameKind)k);
+        if (!d || !d->gamelib_name) continue;
+        char id_name[256];
+        snprintf(id_name, sizeof id_name, "%s.id", d->gamelib_name);
+        if (!strcmp(name, d->gamelib_name) || !strcmp(name, id_name)) return true;
+    }
+    return false;
+}
+
+// game_dir must be <data root>/<extracted_dir> for a registered game, a real folder (a dev worktree's symlinked
+// extracted/ is refused)
 static bool game_dir_ok(const char *game_dir) {
     char want[1100], got[1100];
-    snprintf(want, sizeof want, "%s" SEP "extracted", g_root);
     if (!g_root[0] || is_link(game_dir) || !resolve(game_dir, got, sizeof got)) return false;
-    return path_eq(want, got);
+    for (int k = 0; k < GAME_KIND_COUNT; k++) {
+        const GameDescriptor *d = rt_game_desc((GameKind)k);
+        if (!d || !d->extracted_dir) continue;
+        snprintf(want, sizeof want, "%s" SEP "%s", g_root, d->extracted_dir);
+        if (path_eq(want, got)) return true;
+    }
+    return false;
 }
 
 bool rt_remove_game_file(const char *game_dir, const char *name) {
-    bool known = false;
-    for (size_t i = 0; i < sizeof GAME_FILES / sizeof *GAME_FILES; i++) known |= !strcmp(name, GAME_FILES[i]);
-    if (!known || !game_dir_ok(game_dir)) {
+    if (!known_game_file(name) || !game_dir_ok(game_dir)) {
         fprintf(stderr, "[paths] refusing to delete %s/%s (not app-created game files in the data root)\n", game_dir, name);
         return false;
     }

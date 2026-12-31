@@ -2,16 +2,17 @@
 # besides the runtime itself, in <dest> (the package folder, or the .app's Contents/Resources). Nothing from the game:
 # the setup screen (runtime/ui/launcher.mm) makes everything game-specific on the player's machine from their own dump.
 #   python/        a Python 3.12 of its own, with capstone, unicorn and lz4 (tools/fetch_python.sh)
-#   tools/         the recompiler (gen.py and its modules) and the game's setup scripts (setup.py, sysdata.py,
-#                  versions.py: the known v3.0.3 build ids and hashes)
-#   gamelib-src/   the headers the game code is compiled against, its entry file, the HLE list, the patches
+#   tools/         the recompiler (gen.py and its modules) and the games' setup scripts (smm2 and optional sm35:
+#                  setup.py, sysdata.py, versions.py: the known build ids and hashes)
+#   gamelib-src/   the headers the game code is compiled against, its entry file, the HLE lists, the patches (smm2 at
+#                  top level, optional sm35 under gamelib-src/sm35/)
 #   zig/           the compiler the game code is built with (tools/fetch_zig.sh)
 #   hactool/       hactool, for NSP / XCI and the firmware (tools/build_hactool.sh; ISC)
 #   licenses/      third-party licenses; THIRD-PARTY.txt says which is which
 # usage: stage_common <dest> <target> <zig target>   (target: windows-x86_64 | linux-x86_64 | linux-aarch64 | macos-aarch64 | macos-x86_64)
 stage_common() {
     local dest=$1 target=$2 zt=$3
-    mkdir -p "$dest/tools/games/smm2" "$dest/gamelib-src/mods" "$dest/licenses"
+    mkdir -p "$dest/tools/games/smm2" "$dest/tools/games/sm35" "$dest/gamelib-src/mods" "$dest/gamelib-src/sm35" "$dest/licenses"
     # Python
     [ -d "build/python-$target" ] || tools/fetch_python.sh "$target"
     cp -R "build/python-$target" "$dest/python"
@@ -19,6 +20,7 @@ stage_common() {
     # the recompiler and the setup scripts
     cp tools/gen.py tools/lifter.py tools/analyze.py tools/nso.py tools/passes.py tools/patches.py tools/simd_c.py "$dest/tools/"
     cp games/smm2/setup.py games/smm2/sysdata.py games/smm2/versions.py "$dest/tools/games/smm2/"
+    cp games/sm35/setup.py games/sm35/sysdata.py games/sm35/versions.py "$dest/tools/games/sm35/"
     # the benchmark (smm2recompBenchmark, docs/benchmark.md): its course, its runs and its report
     cp tools/bench.py tools/bench_course.py tools/bench_report.py "$dest/tools/"
     # what the game code is compiled against (the same files GAMELIB_ID hashes)
@@ -27,6 +29,8 @@ stage_common() {
     cp games/smm2/patches.py "$dest/gamelib-src/patches.py"
     # every mod patch file games/smm2/patches.py loads (patches.py, smm1_extras.py): the same files GAMELIB_ID hashes
     cp games/smm2/mods/*.py "$dest/gamelib-src/mods/"
+    # optional Super Mario Bros. 35 v1.0.2 recompile inputs (runtime/gamebuild.c)
+    cp games/sm35/hle_symbols.txt games/sm35/patches.py "$dest/gamelib-src/sm35/"
     # the compiler
     [ -d "build/zig-$zt" ] || ZIG_TARGET=$zt ZIG_OUT="build/zig-$zt" tools/fetch_zig.sh
     cp -R "build/zig-$zt" "$dest/zig"

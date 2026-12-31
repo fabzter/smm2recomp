@@ -23,6 +23,7 @@ it must hold every file there that tools/package_lib.sh copies (each of recomp/g
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import io
 import os
 import re
@@ -37,23 +38,29 @@ sys.path.insert(0, str(ROOT / 'recomp' / 'games' / 'smm2'))
 import check_no_proprietary as cnp  # noqa: E402
 import versions  # noqa: E402
 
+_sm35_spec = importlib.util.spec_from_file_location('sm35_versions', ROOT / 'recomp' / 'games' / 'sm35' / 'versions.py')
+sm35_versions = importlib.util.module_from_spec(_sm35_spec)
+_sm35_spec.loader.exec_module(sm35_versions)
+
 # a package is made of host executables and libraries: those formats are expected here
 HOST_MAGICS = {'Mach-O binary', 'Mach-O universal binary', 'Windows PE binary'}
 GAME_MAGICS = [m for m in cnp.MAGICS if m[2] not in HOST_MAGICS]
 HOST_EXTENSIONS = {'.exe', '.dll', '.so', '.dylib', '.a', '.lib', '.o', '.obj', '.pyd'}
 GAME_EXTENSIONS = (cnp.BLOCKED_EXTENSIONS - HOST_EXTENSIONS) | {'.bfttf', '.bfotf', '.cnmt', '.romfs', '.istorage'}
 CERT_EXTENSIONS = {'.pem', '.key', '.crt', '.der', '.p12', '.pfx', '.csr'}
-KNOWN_SHA256 ={h: f'the v3.0.3 ExeFS file "{n}"' for n, h in versions.EXEFS_SHA256.items()}
-DATA_DIRS = {'extracted', 'exefs', 'romfs', 'sysdata', 'private', 'generated', 'mods-generated', '.gamebuild', 'save',
-             'cache'}
+KNOWN_SHA256 = {h: f'the v3.0.3 ExeFS file "{n}"' for n, h in versions.EXEFS_SHA256.items()}
+KNOWN_SHA256.update({h: f'the SM35 v1.0.2 ExeFS file "{n}"' for n, h in sm35_versions.EXEFS_SHA256.items()})
+DATA_DIRS = {'extracted', 'extracted-sm35', 'exefs', 'romfs', 'sysdata', 'private', 'generated', 'mods-generated',
+             '.gamebuild', 'save', 'save-sm35', 'cache'}
 DATA_FILES = {'prod.keys', 'title.keys', 'dev.keys', 'setup.json', 'launcher.ini', 'larecomp.ini', 'smm2mods.ini',
-              'main.npdm'}
-GAMELIB = re.compile(r'^smm2game\.(dylib|dll|so)(\.id)?$|^lasgame\.')
+              'sm35_servers.ini', 'main.npdm'}
+GAMELIB = re.compile(r'^(smm2|sm35)game\.(dylib|dll|so)(\.id)?$|^lib(smm2|sm35)game\.so(\.id)?$|^lasgame\.')
 GEN_CHUNK = re.compile(r'^(main|sdk)_(\d{3}|table)\.c$')
 GUEST_FN = re.compile(rb'f_7[0-9a-f]{9}\b')  # (recompiled functions are named by guest address: f_71xxxxxxxx)
-# what the launcher's recompile reads from gamelib-src/ (runtime/gamebuild.c, recomp/games/smm2/patches.py)
+# what the launcher's recompile reads from gamelib-src/ (runtime/gamebuild.c, recomp/games/smm2/patches.py, sm35)
 GAMELIB_REQUIRED = ['cpu.h', 'simd.h', 'simd_fp.h', 'gamelib.h', 'game.h', 'gamelib_entry.c', 'hle_symbols.txt',
-                    'patches.py'] + sorted('mods/' + p.name for p in (ROOT / 'recomp/games/smm2/mods').glob('*.py'))
+                    'patches.py', 'sm35/hle_symbols.txt', 'sm35/patches.py'] + sorted(
+                        'mods/' + p.name for p in (ROOT / 'recomp/games/smm2/mods').glob('*.py'))
 TEXT_LIMIT = 5 * 1024 * 1024
 HASH_LIMIT = 64 * 1024 * 1024
 

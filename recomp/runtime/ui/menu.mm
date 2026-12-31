@@ -890,6 +890,11 @@ static void ctx_request_game_switch(int kind) {
     if (rt_request_game_switch((GameKind)kind)) options_close_active();
 }
 static void ctx_request_sm35_setup(void) {
+#ifdef _WIN32
+    _putenv_s("RECOMP_LAUNCHER_SHOW", "sm35");
+#else
+    setenv("RECOMP_LAUNCHER_SHOW", "sm35", 1);
+#endif
     rt_request_reboot(2 /* RT_REBOOT_TITLE */);
     options_close_active();
 }

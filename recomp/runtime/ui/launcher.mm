@@ -11,6 +11,10 @@
 //      stops at the title screen without them) and a few system data archives into <data>/fonts, <data>/sysdata.
 //      The keys are read where they are, by hactool only: never copied, logged or shown.
 //   3. Optional: Super Mario Maker (Wii U), for the SMM1 mods (games/smm2/mods/smm1: RECOMP_SMM1_DUMP).
+//   4. Optional: Super Mario Bros. 35 (Switch v1.0.2) - its base + 1.0.2 update NSP / XCI files, or extracted ExeFS
+//      and RomFS folders. games/sm35/setup.py checks and extracts it into <data>/extracted-sm35, reusing the shared
+//      fonts/ and sysdata/0100000000000823 from step 2 (zero duplication), and runtime/gamebuild.c compiles
+//      extracted-sm35/sm35game.*.
 //   Then the game code is recompiled from the player's ExeFS (runtime/gamebuild.c: the bundled Python runs the
 //   generator, the bundled zig compiles it), and the game boots in the same window.
 //
@@ -21,17 +25,17 @@
 // The update check asks GitHub for the project's latest release (a background curl, which macOS, Windows 10+ and
 // Linux distributions ship) and only says that there is one, with a link to its page: nothing is downloaded.
 //
-//   4. Online and settings (owner, 2026-12-08): the online service - the game's first-start page's choices, with
+//   5. Online and settings (owner, 2026-12-08): the online service - the game's first-start page's choices, with
 //      OpenCourse World's domain and token - and the main settings (100 Mario, the course pack, full screen...), so a
 //      new player starts with them chosen. The game fills it in and writes it (runtime/game_rows.h GameSetupCard:
 //      games/smm2/mods/setup_card.c) when Set up and play / Play is pressed, only what was changed; the video
 //      settings are the runtime's (smm2.ini), saved as they change, as the menu saves them.
 //
-// Tests: RECOMP_LAUNCHER_AUTO="game=<path>|game=<path>|keys=<file>|firmware=<dir>|smm1=<dir>" fills the page in and
+// Tests: RECOMP_LAUNCHER_AUTO="game=<path>|game=<path>|keys=<file>|firmware=<dir>|smm1=<dir>|sm35=<path>" fills the page in and
 // presses Set up after a moment (as the player would); in it the card's online=<n | part of a name | later | keep>,
 // row=<label>:<text> (a field of the service picked, e.g. row=Domain:ocw.example), switch=<label>:<0|1>,
 // pack=<size index>; RECOMP_LAUNCHER_SHOTS=<dir> saves the window as PNG whenever the screen changes (and every 30 s
-// while a step runs), with RECOMP_LAUNCHER_SHOW=card / card_end the card's top / end scrolled into view (smm1: the SMM1 card's end);
+// while a step runs), with RECOMP_LAUNCHER_SHOW=card / card_end / smm1 / sm35 scrolled into view;
 // RECOMP_NO_UPDATE_CHECK=1; RECOMP_UPDATE_TAGS=<tag>: pretend that release exists (no network).
 #ifdef __APPLE__
 #include <TargetConditionals.h>
@@ -95,10 +99,10 @@ extern "C" bool launcher_has_settings(void) { return false; }
 #include "smm1_dump.h"
 
 extern "C" {
+#include "game_registry.h"
 #include "game_rows.h"
 #include "settings.h"
 #include "gamebuild.h"
-#include "gamelib.h"
 #ifdef __APPLE__
 #include "iosbuild.h"
 #endif
@@ -141,10 +145,13 @@ static void env_set(const char *k, const char *v) {
 
 static const char MAIN_303[] = "c2dc405ac414c37c8b1c50219c7a0f0c";  // (games/smm2/versions.py: v3.0.3 main build id)
 static const char MAIN_100[] = "3ebb1eb2fffb029a8b87579b961a7b";    // (v1.0.0: the base game without the update)
+static const char SM35_MAIN_102[] = "ef1e5ea4171b94b0f22a6c565bb300175a6bf5ee";  // (games/sm35/versions.py: v1.0.2)
+static const char SM35_MAIN_100[] = "43c0f80d3d1a7bd427282f5422b6657c11841db1";  // (v1.0.0 without update)
 static const char *FONT_STD = "fonts" SEP "nintendo_udsg-r_std_003.bfttf";
 // The button-glyph font: the game stops at startup without it (#130: fonts/ held the Standard and Chinese fonts but not
 // this one, and the launcher took that as set up)
 static const char *FONT_EXT = "fonts" SEP "nintendo_ext_003.bfttf";
+static const char *SYS_NGWORD2 = "sysdata" SEP "0100000000000823";
 
 static bool file_exists(const std::string &p) {
     struct stat st;
@@ -193,14 +200,32 @@ static std::string nso_build_id(const std::string &path) {
 static bool starts_with(const std::string &s, const char *p) { return s.compare(0, strlen(p), p) == 0; }
 
 // ------------------------------------------------------------------ what's ready
-static std::string g_root;  // <data>/extracted
+static std::string g_root;       // <data>/extracted (SMM2)
+static std::string g_sm35_root;  // <data>/extracted-sm35 (SM35, optional)
 
 static bool game_files_ok(const std::string &root) {
     return starts_with(nso_build_id(root + SEP "exefs" SEP "main"), MAIN_303) && dir_exists(root + SEP "romfs") &&
            file_exists(root + SEP "exefs" SEP "main.npdm");
 }
+static bool sm35_files_ok(const std::string &root) {
+    return starts_with(nso_build_id(root + SEP "exefs" SEP "main"), SM35_MAIN_102) && dir_exists(root + SEP "romfs") &&
+           file_exists(root + SEP "exefs" SEP "main.npdm");
+}
 static bool fonts_ok(void) {  // (relative: the data root is the working directory)
     return file_exists(FONT_STD) && file_exists(FONT_EXT);
+}
+static bool dir_nonempty(const char *p) {
+    DIR *d = opendir(p);
+    if (!d) return false;
+    bool any = false;
+    while (struct dirent *e = readdir(d)) {
+        if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) { any = true; break; }
+    }
+    closedir(d);
+    return any;
+}
+static bool sm35_sysdata_ok(void) {
+    return fonts_ok() && dir_nonempty(SYS_NGWORD2);
 }
 
 extern "C" bool launcher_needed(const char *root, bool asked) {
@@ -208,12 +233,13 @@ extern "C" bool launcher_needed(const char *root, bool asked) {
     if (getenv("LARECOMP_REBOOT_AT")) asked = false;  // (reboot tests: straight back into the game, as before)
     if (asked || getenv("RECOMP_LAUNCHER_AUTO")) return true;
     // (a source checkout started in its data folder: its own fonts or none, as before)
-    return !game_files_ok(root) || !gamelib_present(root) || (!fonts_ok() && !rt_dev_mode());
+    return !game_files_ok(root) || !gamelib_present_for(GAME_KIND_SMM2, root) || (!fonts_ok() && !rt_dev_mode());
 }
 
 // ------------------------------------------------------------------ launcher.ini (paths only, never key contents)
 struct Config {
     std::vector<std::string> game;  // NSP / XCI files and folders with the extracted game
+    std::vector<std::string> sm35;  // optional SM35 NSP / XCI files and folders (saved pipe-separated)
     std::string keys, firmware, smm1;
     bool update_check = true;
 };
@@ -237,6 +263,15 @@ static void config_load(void) {
         if (l[0] == '#' || eq == std::string::npos) continue;
         std::string k = trim(l.substr(0, eq)), v = trim(l.substr(eq + 1));
         if (k == "game" && !v.empty()) g_cfg.game.push_back(v);
+        else if (k == "sm35" && !v.empty()) {
+            for (size_t i = 0; i <= v.size();) {
+                size_t bar = v.find('|', i);
+                if (bar == std::string::npos) bar = v.size();
+                std::string part = trim(v.substr(i, bar - i));
+                if (!part.empty()) g_cfg.sm35.push_back(part);
+                i = bar + 1;
+            }
+        }
         else if (k == "keys") g_cfg.keys = v;
         else if (k == "firmware") g_cfg.firmware = v;
         else if (k == "smm1") g_cfg.smm1 = v;
@@ -249,8 +284,13 @@ static void config_save(void) {
     if (!f) return;
     fprintf(f, "# " GAME_TITLE " setup screen: where your own files are (paths only)\n");
     for (auto &g : g_cfg.game) fprintf(f, "game=%s\n", g.c_str());
-    fprintf(f, "keys=%s\nfirmware=%s\nsmm1=%s\nupdate_check=%d\n", g_cfg.keys.c_str(), g_cfg.firmware.c_str(),
-            g_cfg.smm1.c_str(), g_cfg.update_check ? 1 : 0);
+    std::string sm35_joined;
+    for (size_t i = 0; i < g_cfg.sm35.size(); i++) {
+        if (i) sm35_joined += '|';
+        sm35_joined += g_cfg.sm35[i];
+    }
+    fprintf(f, "keys=%s\nfirmware=%s\nsmm1=%s\nsm35=%s\nupdate_check=%d\n", g_cfg.keys.c_str(), g_cfg.firmware.c_str(),
+            g_cfg.smm1.c_str(), sm35_joined.c_str(), g_cfg.update_check ? 1 : 0);
     fclose(f);
 }
 
@@ -402,9 +442,37 @@ static Check cached_check(char kind, const std::string &p, Check (*fn)(const std
     return cache.back().second.c;
 }
 
+static Check check_sm35_source(const std::string &p) {
+    Check c;
+    if (file_exists(p)) {
+        if (ends_with(p, ".nsp") || ends_with(p, ".xci")) {
+            c.ok = true;
+            c.text = std::string(ends_with(p, ".nsp") ? "NSP" : "XCI") + " file (checked with setup.py --check)";
+        } else if (ends_with(p, ".nsz") || ends_with(p, ".xcz")) {
+            c.text = "compressed (NSZ / XCZ): decompress it to an NSP / XCI first";
+        } else {
+            c.text = "not an NSP, XCI or folder";
+        }
+        return c;
+    }
+    if (!dir_exists(p)) { c.text = "not found"; return c; }
+    c.ok = true;
+    const char *places[] = {"", SEP "exefs", SEP "ExeFS"};
+    for (const char *pl : places) {
+        std::string id = nso_build_id(p + pl + SEP "main");
+        if (id.empty()) continue;
+        if (starts_with(id, SM35_MAIN_102)) c.text = "folder: SM35 game code 1.0.2";
+        else if (starts_with(id, SM35_MAIN_100)) c.text = "folder: SM35 game code 1.0.0 - also add the 1.0.2 update", c.warn = true;
+        else c.text = "folder: game code of another version or game", c.warn = true;
+        return c;
+    }
+    c.text = "folder, checked with setup.py --check";
+    return c;
+}
+
 // ------------------------------------------------------------------ the tools
 struct Tools {
-    std::string python, setup, sysdata, hactool;
+    std::string python, setup, sysdata, sm35_setup, hactool;
 };
 static bool find_tools(Tools &t, std::string &why) {
     char b[1100];
@@ -420,8 +488,24 @@ static bool find_tools(Tools &t, std::string &why) {
         return false;
     }
     t.sysdata = b;
+    if (rt_resource("tools" SEP "games" SEP "sm35" SEP "setup.py", "games/sm35/setup.py", b, sizeof b)) t.sm35_setup = b;
+    else t.sm35_setup.clear();
     if (rt_resource("hactool" SEP "hactool" PLAT_EXE_SUFFIX, NULL, b, sizeof b)) t.hactool = b;
     else t.hactool.clear();  // (a source checkout: the scripts look on PATH and in ~/smm-work/tools/bin)
+    return true;
+}
+
+static bool find_sm35_tools(Tools &t, std::string &why) {
+    char b[1100];
+    if (!gamebuild_python(b, sizeof b)) { why = "the Python that comes with this program is missing"; return false; }
+    t.python = b;
+    if (!rt_resource("tools" SEP "games" SEP "sm35" SEP "setup.py", "games/sm35/setup.py", b, sizeof b)) {
+        why = "tools/games/sm35/setup.py is missing";
+        return false;
+    }
+    t.sm35_setup = b;
+    if (rt_resource("hactool" SEP "hactool" PLAT_EXE_SUFFIX, NULL, b, sizeof b)) t.hactool = b;
+    else t.hactool.clear();
     return true;
 }
 
@@ -433,16 +517,180 @@ struct Step {
     std::string detail;
 };
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
-static Step g_steps[3] = {{"Check and lay out your game files", PENDING, ""},
+static Step g_steps[4] = {{"Check and lay out your game files", PENDING, ""},
                           {"Copy the fonts and system data from your firmware", PENDING, ""},
-                          {"Recompile the game code", PENDING, ""}};
+                          {"Recompile the game code", PENDING, ""},
+                          {"Set up Super Mario Bros. 35 (optional)", PENDING, ""}};
 static std::atomic<float> g_progress{0};
 static std::atomic<int> g_job{0};  // 0 idle, 1 running, 2 done (play), 3 failed
 static std::atomic<bool> g_built_wait{false};  // the game code was just built on a small Linux machine: Play, not a start
+static std::atomic<int> g_build_step{2};
+static std::atomic<float> g_build_lo{0.25f}, g_build_hi{1.0f};
 static std::string g_err_what, g_err_hint, g_err_log;
-static std::vector<std::string> g_found;
+static std::vector<std::string> g_found, g_sm35_found;
 static std::atomic<bool> g_cancel{false};
 static PlatProc g_child;
+
+// ------------------------------------------------------------------ async SM35 validation (setup.py --check)
+enum Sm35CheckState { SM35_CHK_IDLE, SM35_CHK_RUNNING, SM35_CHK_OK, SM35_CHK_ERR };
+static pthread_mutex_t g_sm35_lock = PTHREAD_MUTEX_INITIALIZER;
+static std::atomic<uint64_t> g_sm35_check_gen{0};
+static Sm35CheckState g_sm35_check_state = SM35_CHK_IDLE;
+static std::string g_sm35_check_key, g_sm35_check_text;
+static PlatProc g_sm35_check_proc;
+
+static std::string read_text(const std::string &p);
+
+static std::string sm35_sources_key(void) {
+    std::string k;
+    for (size_t i = 0; i < g_cfg.sm35.size(); i++) {
+        if (i) k += '|';
+        k += g_cfg.sm35[i];
+    }
+    k += '\n';
+    k += g_cfg.keys;
+    return k;
+}
+
+struct Sm35CheckReq {
+    uint64_t gen;
+    std::vector<std::string> sources;
+    std::string keys;
+};
+
+static void sm35_check_cancel(void) {
+    g_sm35_check_gen++;
+    pthread_mutex_lock(&g_sm35_lock);
+    if (g_sm35_check_proc) plat_proc_kill(g_sm35_check_proc), g_sm35_check_proc = 0;
+    pthread_mutex_unlock(&g_sm35_lock);
+}
+
+static void *sm35_check_thread(void *arg) {
+    Sm35CheckReq *req = (Sm35CheckReq *)arg;
+    std::vector<std::string> sources = req->sources;
+    std::string keys = req->keys;
+    uint64_t gen = req->gen;
+    delete req;
+
+    if (gen != g_sm35_check_gen.load()) return NULL;
+    Tools t;
+    std::string why;
+    if (!find_sm35_tools(t, why)) {
+        pthread_mutex_lock(&g_sm35_lock);
+        if (gen == g_sm35_check_gen.load()) {
+            g_sm35_check_state = SM35_CHK_ERR;
+            g_sm35_check_text = why;
+        }
+        pthread_mutex_unlock(&g_sm35_lock);
+        return NULL;
+    }
+    std::string logs = std::string(rt_data_root()) + SEP "logs";
+    mkdir(logs.c_str(), 0755);
+    std::string log = logs + SEP "sm35-check-" + std::to_string((unsigned long long)gen) + ".log";
+    std::vector<std::string> a = {t.python, t.sm35_setup, "--check"};
+    for (auto &src : sources) a.push_back("--source"), a.push_back(src);
+    if (!keys.empty()) a.push_back("--keys"), a.push_back(keys);
+    if (!t.hactool.empty()) a.push_back("--hactool"), a.push_back(t.hactool);
+    std::vector<const char *> av;
+    for (auto &s : a) av.push_back(s.c_str());
+    av.push_back(NULL);
+
+    PlatProc p = plat_spawn(av.data(), log.c_str(), false);
+    if (!p) {
+        remove(log.c_str());
+        pthread_mutex_lock(&g_sm35_lock);
+        if (gen == g_sm35_check_gen.load()) {
+            g_sm35_check_state = SM35_CHK_ERR;
+            g_sm35_check_text = "Could not start games/sm35/setup.py --check";
+        }
+        pthread_mutex_unlock(&g_sm35_lock);
+        return NULL;
+    }
+    pthread_mutex_lock(&g_sm35_lock);
+    if (gen != g_sm35_check_gen.load()) {
+        pthread_mutex_unlock(&g_sm35_lock);
+        plat_proc_kill(p);
+        remove(log.c_str());
+        return NULL;
+    }
+    g_sm35_check_proc = p;
+    pthread_mutex_unlock(&g_sm35_lock);
+
+    int rc = plat_proc_wait(p, true);
+    pthread_mutex_lock(&g_sm35_lock);
+    if (g_sm35_check_proc == p) g_sm35_check_proc = 0;
+    pthread_mutex_unlock(&g_sm35_lock);
+
+    std::string out = read_text(log);
+    remove(log.c_str());
+    if (gen != g_sm35_check_gen.load()) return NULL;
+
+    std::string err, found;
+    for (size_t seen = 0, nl; (nl = out.find('\n', seen)) != std::string::npos; seen = nl + 1) {
+        std::string l = out.substr(seen, nl - seen);
+        if (!l.empty() && l.back() == '\r') l.pop_back();
+        if (starts_with(l, "@error ")) err = l.substr(7);
+        else if (starts_with(l, "@found ")) {
+            if (!found.empty()) found += "; ";
+            found += l.substr(7);
+        }
+    }
+    pthread_mutex_lock(&g_sm35_lock);
+    if (gen == g_sm35_check_gen.load()) {
+        if (rc == 0 && err.empty()) {
+            g_sm35_check_state = SM35_CHK_OK;
+            g_sm35_check_text = found.empty() ? "Super Mario Bros. 35 1.0.2 verified" : found;
+        } else {
+            g_sm35_check_state = SM35_CHK_ERR;
+            std::string what = "Validation failed";
+            if (!err.empty()) {
+                size_t tab1 = err.find('\t'), tab2 = tab1 == std::string::npos ? tab1 : err.find('\t', tab1 + 1);
+                if (tab1 != std::string::npos) what = err.substr(tab1 + 1, tab2 == std::string::npos ? tab2 : tab2 - tab1 - 1);
+            } else {
+                while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+                size_t nl = out.find_last_of('\n');
+                std::string tail = out.substr(nl == std::string::npos ? 0 : nl + 1);
+                if (!tail.empty()) what = tail.size() > 220 ? tail.substr(0, 220) : tail;
+            }
+            g_sm35_check_text = what;
+        }
+    }
+    pthread_mutex_unlock(&g_sm35_lock);
+    return NULL;
+}
+
+static void sm35_check_update(bool force) {
+    if (g_cfg.sm35.empty()) {
+        if (!g_sm35_check_key.empty() || g_sm35_check_state != SM35_CHK_IDLE) {
+            sm35_check_cancel();
+            pthread_mutex_lock(&g_sm35_lock);
+            g_sm35_check_key.clear();
+            g_sm35_check_state = SM35_CHK_IDLE;
+            g_sm35_check_text = "optional";
+            pthread_mutex_unlock(&g_sm35_lock);
+        }
+        return;
+    }
+    std::string key = sm35_sources_key();
+    if (!force && key == g_sm35_check_key) return;
+    sm35_check_cancel();
+    uint64_t gen = g_sm35_check_gen.load();
+    pthread_mutex_lock(&g_sm35_lock);
+    g_sm35_check_key = key;
+    g_sm35_check_state = SM35_CHK_RUNNING;
+    g_sm35_check_text = "Checking with setup.py --check...";
+    pthread_mutex_unlock(&g_sm35_lock);
+    Sm35CheckReq *req = new Sm35CheckReq{gen, g_cfg.sm35, g_cfg.keys};
+    pthread_t th;
+    if (pthread_create(&th, NULL, sm35_check_thread, req) == 0) pthread_detach(th);
+    else {
+        delete req;
+        pthread_mutex_lock(&g_sm35_lock);
+        g_sm35_check_state = SM35_CHK_ERR;
+        g_sm35_check_text = "Could not start validation thread";
+        pthread_mutex_unlock(&g_sm35_lock);
+    }
+}
 
 static void set_step(int i, StepState s, const std::string &detail = "") {
     pthread_mutex_lock(&g_lock);
@@ -471,7 +719,8 @@ static std::string read_text(const std::string &p) {
 }
 
 // Runs a setup script, following its "@" lines (step text, progress lo..hi, what it found, its error). true: it worked.
-static bool run_script(int step, const std::vector<std::string> &args, const std::string &log, float lo, float hi) {
+static bool run_script(int step, const std::vector<std::string> &args, const std::string &log, float lo, float hi,
+                       std::vector<std::string> *found_out = &g_found) {
     std::vector<const char *> av;
     for (auto &a : args) av.push_back(a.c_str());
     av.push_back(NULL);
@@ -496,7 +745,7 @@ static bool run_script(int step, const std::vector<std::string> &args, const std
             else if (starts_with(l, "@progress ")) g_progress = lo + (hi - lo) * (float)atof(l.c_str() + 10);
             else if (starts_with(l, "@found ")) {
                 pthread_mutex_lock(&g_lock);
-                g_found.push_back(l.substr(7));
+                found_out->push_back(l.substr(7));
                 pthread_mutex_unlock(&g_lock);
             } else if (starts_with(l, "@error ")) err = l.substr(7);
         }
@@ -525,23 +774,39 @@ static bool run_script(int step, const std::vector<std::string> &args, const std
 }
 
 static void build_progress(double f, const char *what) {
-    g_progress = 0.25f + 0.75f * (float)f;
+    float lo = g_build_lo.load(), hi = g_build_hi.load();
+    int step = g_build_step.load();
+    g_progress = lo + (hi - lo) * (float)f;
+    static int last_step = -1;
     static std::string last;  // (by its text: "Memory ran low: ... N files at a time" changes in one buffer, #117)
-    if (what && last != what) last = what, set_step(2, RUNNING, what);
+    if (what && (last_step != step || last != what)) last_step = step, last = what, set_step(step, RUNNING, what);
 }
 
 static std::string setup_stamp(void) {  // what the game files were set up from (setup.json's sources)
     return read_text(g_root + SEP "setup.json");
 }
 
+static bool sm35_stamp_changed(const std::string &sm35_root) {
+    if (g_cfg.sm35.empty()) return false;
+    std::string stamp = read_text(sm35_root + SEP "setup.json");
+    for (auto &src : g_cfg.sm35) {
+        std::string esc;
+        for (char c : src) esc += c == '\\' || c == '"' ? std::string("\\") + c : std::string(1, c);
+        bool in_stamp = stamp.find("\"" + esc + "\"") != std::string::npos;
+        if (setup_source_redoes_files(check_sm35_source(src).ok, in_stamp, stamp.empty())) return true;
+    }
+    return false;
+}
+
 static void *job_thread(void *) {
     Tools t;
     std::string why;
-    std::string root = g_root;
+    std::string root = g_root, sm35_root = g_sm35_root;
     g_progress = 0;
     pthread_mutex_lock(&g_lock);
     for (auto &s : g_steps) s.state = PENDING, s.detail.clear();
     g_found.clear();
+    g_sm35_found.clear();
     pthread_mutex_unlock(&g_lock);
     bool need_files = !game_files_ok(root), need_fonts = !fonts_ok();
     // chosen files other than those the game was set up from: set it up again (not from one that is gone: the files
@@ -556,8 +821,12 @@ static void *job_thread(void *) {
             else if (!in_stamp && !stamp.empty()) LOG("[launcher] %s can't be used: the game files set up before stay\n", g.c_str());
         }
     }
-    if ((need_files || need_fonts) && !find_tools(t, why)) {
-        fail(need_files ? 0 : 1, "The setup tools aren't there (" + why + ")",
+    bool sm35_in_place = sm35_files_ok(sm35_root);
+    bool need_sm35_files = !g_cfg.sm35.empty() && (!sm35_in_place || sm35_stamp_changed(sm35_root));
+    bool need_sm35_build = (!g_cfg.sm35.empty() || sm35_in_place) && !gamelib_present_for(GAME_KIND_SM35, sm35_root.c_str());
+    bool do_sm35 = need_sm35_files || need_sm35_build;
+    if ((need_files || need_fonts || need_sm35_files) && !find_tools(t, why)) {
+        fail(need_files ? 0 : need_fonts ? 1 : 3, "The setup tools aren't there (" + why + ")",
              "Download " GAME_TITLE " again and unpack all of it.");
         return NULL;
     }
@@ -605,37 +874,108 @@ static void *job_thread(void *) {
 
     // 3. the game code (setup.py checked the ExeFS against the known 3.0.3 hashes: a library built from it before is
     // still the right one, wherever the files came from)
-    if (!gamelib_present(root.c_str())) {
+    bool built_any = false;
+    float smm2_hi = do_sm35 ? 0.65f : 1.0f;
+    if (!gamelib_present_for(GAME_KIND_SMM2, root.c_str())) {
         set_step(2, RUNNING, "Starting...");
         if (!gamebuild_available()) {
             fail(2, "The recompiler isn't there", "Download " GAME_TITLE " again and unpack all of it (zig, tools, python).");
             return NULL;
         }
+        g_build_step = 2;
+        g_build_lo = 0.25f;
+        g_build_hi = smm2_hi;
         // (one per core as the memory free now allows, RECOMP_BUILD_JOBS=<n> wins; fewer if a compiler dies: #117)
         GameBuildOpts o = {build_progress, gamebuild_default_jobs()};
         char w[512] = "";
         LOG("[launcher] recompiling the game code (%d jobs)\n", o.jobs);
-        if (!gamebuild_run(root.c_str(), &o, w, sizeof w)) {
+        if (!gamebuild_run_for(GAME_KIND_SMM2, root.c_str(), &o, w, sizeof w)) {
             if (g_cancel) return NULL;
             fail(2, std::string("The game code didn't build: ") + w,
                  "Make sure there are about 4 GB of disk space and 8 GB of memory free (close other programs), then try again. If it keeps "
                  "happening, report it on GitHub with the log.", std::string(rt_data_root()) + SEP "smm2recomp.log");
             return NULL;
         }
+        built_any = true;
         set_step(2, DONE, "built");
+    } else {
+        set_step(2, SKIPPED, "already built");
+    }
+    g_progress = smm2_hi;
+
+    // 4. optional Super Mario Bros. 35 v1.0.2 (reuses shared fonts/ and sysdata/0100000000000823 from step 2)
+    if (do_sm35) {
+        float sm35_lo = smm2_hi, sm35_mid = sm35_lo + 0.10f;
+        if (need_sm35_files) {
+            if (t.sm35_setup.empty()) {
+                fail(3, "tools/games/sm35/setup.py is missing",
+                     "Download " GAME_TITLE " again and unpack all of it.");
+                return NULL;
+            }
+            set_step(3, RUNNING, "Extracting Super Mario Bros. 35...");
+            LOG("[launcher] setting up SM35 from %zu source(s)\n", g_cfg.sm35.size());
+            std::vector<std::string> a = {t.python, t.sm35_setup};
+            for (auto &src : g_cfg.sm35)
+                if (check_sm35_source(src).ok) a.push_back("--source"), a.push_back(src);
+            if (!g_cfg.keys.empty()) a.push_back("--keys"), a.push_back(g_cfg.keys);
+            if (!t.hactool.empty()) a.push_back("--hactool"), a.push_back(t.hactool);
+            a.push_back("--out"), a.push_back(sm35_root);
+            if (!run_script(3, a, logs + SEP "sm35-setup.log", sm35_lo, sm35_mid, &g_sm35_found)) return NULL;
+            if (!sm35_files_ok(sm35_root)) {
+                fail(3, "Super Mario Bros. 35 files weren't set up",
+                     "Check your SM35 base + 1.0.2 update files and try again.", logs + SEP "sm35-setup.log");
+                return NULL;
+            }
+        }
+        // Zero duplication: verify shared fonts/ and sysdata/0100000000000823 from step 2 already exist.
+        if (!sm35_sysdata_ok()) {
+            fail(3, "Shared fonts or system data (0100000000000823) are missing",
+                 "Super Mario Bros. 35 shares fonts/ and sysdata/0100000000000823 with Super Mario Maker 2. "
+                 "Choose complete firmware and prod.keys in card 2 and run setup again.");
+            return NULL;
+        }
+        if (!gamelib_present_for(GAME_KIND_SM35, sm35_root.c_str())) {
+            set_step(3, RUNNING, "Recompiling Super Mario Bros. 35...");
+            if (!gamebuild_available()) {
+                fail(3, "The recompiler isn't there",
+                     "Download " GAME_TITLE " again and unpack all of it (zig, tools, python).");
+                return NULL;
+            }
+            g_build_step = 3;
+            g_build_lo = sm35_mid;
+            g_build_hi = 1.0f;
+            GameBuildOpts o = {build_progress, gamebuild_default_jobs()};
+            char w[512] = "";
+            LOG("[launcher] recompiling SM35 game code (%d jobs)\n", o.jobs);
+            if (!gamebuild_run_for(GAME_KIND_SM35, sm35_root.c_str(), &o, w, sizeof w)) {
+                if (g_cancel) return NULL;
+                fail(3, std::string("Super Mario Bros. 35 game code didn't build: ") + w,
+                     "Make sure there are about 4 GB of disk space and 8 GB of memory free, then try again.",
+                     std::string(rt_data_root()) + SEP "smm2recomp.log");
+                return NULL;
+            }
+            built_any = true;
+        }
+        set_step(3, DONE, "Super Mario Bros. 35 1.0.2 ready");
+    } else {
+        set_step(3, SKIPPED, sm35_in_place && gamelib_present_for(GAME_KIND_SM35, sm35_root.c_str())
+                                 ? "already set up: Super Mario Bros. 35 1.0.2"
+                                 : "not configured");
+    }
 #if defined(__linux__) && !defined(__ANDROID__)
-        // A Steam Deck (16 GB) froze starting the game straight after the build in desktop mode (#13): the build and
-        // the first start together are too much for it there. Back to the screen instead: Play (or Gaming Mode)
+    // A Steam Deck (16 GB) froze starting the game straight after the build in desktop mode (#13): the build and
+    // the first start together are too much for it there. Back to the screen instead: Play (or Gaming Mode)
+    if (built_any) {
         if (int ram_gb = SDL_GetSystemRAM() / 1024; ram_gb <= 16) {
             LOG("[launcher] built on a %d GB machine: the game starts with Play, not straight away\n", ram_gb);
             g_built_wait = true;
             g_job = 0;
             return NULL;
         }
-#endif
-    } else {
-        set_step(2, SKIPPED, "already built");
     }
+#else
+    (void)built_any;
+#endif
     g_progress = 1;
     g_job = 2;
     return NULL;
@@ -745,7 +1085,7 @@ extern "C" bool launcher_files_rows(void) {
 extern "C" bool launcher_settings_rows(void) { return launcher_update_rows() && launcher_files_rows(); }
 
 // ------------------------------------------------------------------ file dialogs (SDL calls back on any thread)
-enum PickTarget { PICK_GAME, PICK_KEYS, PICK_FIRMWARE, PICK_SMM1 };
+enum PickTarget { PICK_GAME, PICK_KEYS, PICK_FIRMWARE, PICK_SMM1, PICK_SM35 };
 static std::vector<std::pair<int, std::string>> g_picked;
 static void SDLCALL picked(void *target, const char *const *files, int) {
     if (!files) return;
@@ -1059,7 +1399,7 @@ static void settings_card(float s, SDL_Window *win) {
     ImGui::Spacing();
     if (show && !strcmp(show, "card")) ImGui::SetScrollHereY(0.0f);  // (tests: its top in view for the screenshots)
     if (show && !strcmp(show, "smm1")) ImGui::SetScrollHereY(1.0f);  // (... or the SMM1 card's end, just above it)
-    card_begin("##c5", "4", "Online and settings", s);
+    card_begin("##c5", "5", "Online and settings", s);
     wrapped(DIM, "What the game starts with. You can change all of it later in the game's menu (F1).");
     if (ImGui::BeginTable("##cols", 2, ImGuiTableFlags_SizingStretchSame, ImVec2(0, 0))) {
         ImGui::TableSetupColumn("online", ImGuiTableColumnFlags_WidthStretch, 1.15f);
@@ -1181,7 +1521,8 @@ static void card_auto(const std::string &k, const std::string &v) {
 
 // ------------------------------------------------------------------ the screen
 extern "C" void launcher_run(const char *root) {
-    g_root = root;
+    g_root = rt_is_sm35() ? std::string(rt_game_desc(GAME_KIND_SMM2)->extracted_dir) : std::string(root);
+    g_sm35_root = std::string(rt_game_desc(GAME_KIND_SM35)->extracted_dir);
     config_load();
     // suggestions for what isn't chosen yet: the keys and firmware an emulator already has
     if (g_cfg.keys.empty())
@@ -1199,12 +1540,14 @@ extern "C" void launcher_run(const char *root) {
     const char *autof = getenv("RECOMP_LAUNCHER_AUTO");
     if (autof) {
         g_cfg.game.clear();
+        g_cfg.sm35.clear();
         std::string a = autof;
         for (size_t i = 0; i <= a.size();) {
             size_t e = a.find('|', i);
             if (e == std::string::npos) e = a.size();
             std::string kv = a.substr(i, e - i), k = kv.substr(0, kv.find('=')), v = kv.find('=') != std::string::npos ? kv.substr(kv.find('=') + 1) : "";
             if (k == "game") g_cfg.game.push_back(v);
+            else if (k == "sm35") g_cfg.sm35.push_back(v);
             else if (k == "keys") g_cfg.keys = v;
             else if (k == "firmware") g_cfg.firmware = v;
             else if (k == "smm1") g_cfg.smm1 = v;
@@ -1213,6 +1556,8 @@ extern "C" void launcher_run(const char *root) {
         }
     }
     const char *shots = getenv("RECOMP_LAUNCHER_SHOTS");
+    const char *show_env = getenv("RECOMP_LAUNCHER_SHOW");
+    bool scroll_sm35 = show_env && !strcmp(show_env, "sm35");
 
     ui_window_init();
     SDL_Window *win = ui_window();
@@ -1262,12 +1607,15 @@ extern "C" void launcher_run(const char *root) {
     ImGuiStyle base = ImGui::GetStyle();
     float style_scale = -1;
 
-    bool ready_at_start = !launcher_needed(root, false);  // (back here from the game: everything is there)
+    bool ready_at_start = !launcher_needed(g_root.c_str(), false);  // (back here from the game: everything is there)
     bool play = false, quit = false;
     int frame = 0, shot_n = 0, last_shot_key = -1;
     double last_shot_t = 0;
     g_job = 0;
-    std::string add_path;
+    std::string add_path, sm35_add_path;
+    bool sm35_redo_dirty = true, sm35_redo_cached = false;
+    g_sm35_check_key.clear();
+    sm35_check_update(false);
 #ifdef __APPLE__
     bool quarantined = false;  // a downloaded app macOS hasn't cleared: its helpers may be refused (README: xattr)
     {
@@ -1287,6 +1635,7 @@ extern "C" void launcher_run(const char *root) {
             if (p.first == PICK_KEYS) g_cfg.keys = p.second;
             if (p.first == PICK_FIRMWARE) g_cfg.firmware = p.second;
             if (p.first == PICK_SMM1) g_cfg.smm1 = p.second;
+            if (p.first == PICK_SM35) g_cfg.sm35.push_back(p.second), sm35_redo_dirty = true;
             config_save();
         }
         menu_apply_window_requests(win);
@@ -1302,6 +1651,7 @@ extern "C" void launcher_run(const char *root) {
                 for (int i = 0; i < 300 && g_ios_job == 1; i++) SDL_Delay(50);
             }
 #endif
+            sm35_check_cancel();
             pthread_mutex_lock(&g_lock);
             g_cancel = true;
             if (g_child) plat_proc_kill(g_child), g_child = 0;
@@ -1388,8 +1738,10 @@ extern "C" void launcher_run(const char *root) {
             ImGui::PopStyleColor();
             ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.07f, 0.11f, 0.10f, 0.92f));
             int job = g_job;
-            std::vector<Check> gchecks;
+            std::vector<Check> gchecks, sm35checks;
             for (auto &g : g_cfg.game) gchecks.push_back(cached_check('g', g, check_game_source));
+            for (auto &p35 : g_cfg.sm35) sm35checks.push_back(cached_check('3', p35, check_sm35_source));
+            if (job == 0) sm35_check_update(false);
             Check keys = cached_check('k', g_cfg.keys, check_keys), fw = cached_check('f', g_cfg.firmware, check_firmware),
                   sm = cached_check('s', g_cfg.smm1, check_smm1);
             int games_n_ok = 0;
@@ -1401,6 +1753,23 @@ extern "C" void launcher_run(const char *root) {
                                       c.ok = game_files_ok(r);
                                       return c;
                                   }).ok;
+            bool sm35_in_place = cached_check('y', g_sm35_root, [](const std::string &r) {
+                                     Check c;
+                                     c.ok = sm35_files_ok(r);
+                                     return c;
+                                 }).ok;
+            bool sm35_lib_ok = cached_check('z', g_sm35_root, [](const std::string &r) {
+                                   Check c;
+                                   c.ok = gamelib_present_for(GAME_KIND_SM35, r.c_str());
+                                   return c;
+                               }).ok;
+            if (sm35_redo_dirty) {
+                sm35_redo_cached = sm35_stamp_changed(g_sm35_root);
+                sm35_redo_dirty = false;
+            }
+            bool sm35_needs_setup = (!g_cfg.sm35.empty() && (!sm35_in_place || sm35_redo_cached)) ||
+                                    ((!g_cfg.sm35.empty() || sm35_in_place) && !sm35_lib_ok);
+            bool sm35_ready = rt_game_ready(GAME_KIND_SM35);
             bool games_ready = setup_games_ready((int)gchecks.size(), games_n_ok, files_in_place);
             bool fonts_needed = !fonts_ok(), can_start = games_ready && (!fonts_needed || (keys.ok && fw.ok));
             bool files_ready = ready_at_start && g_cfg.game.empty() == false;
@@ -1478,6 +1847,90 @@ extern "C" void launcher_run(const char *root) {
                 if (path_row("SMM1", g_cfg.smm1, "folder with the decrypted title(s)", PICK_SMM1, true, s)) config_save();
                 status_line(sm, 130 * s);
                 ImGui::EndChild();
+                ImGui::Spacing();
+
+                // ---- 4. Super Mario Bros. 35 (Switch), optional
+                if (scroll_sm35 && frame == 2) {
+                    ImGui::SetScrollHereY(0.0f);
+                    scroll_sm35 = false;
+                    env_set("RECOMP_LAUNCHER_SHOW", NULL);
+                }
+                card_begin("##c_sm35", "4", "Super Mario Bros. 35 (Switch), optional", s);
+                wrapped(DIM, "Your own Super Mario Bros. 35 v1.0.2 files (base NSP / XCI and 1.0.2 update NSP, or "
+                             "extracted ExeFS and RomFS folders). Reuses the shared fonts/ and "
+                             "sysdata/0100000000000823 from card 2 (nothing duplicated). Leave empty if you only play "
+                             "Super Mario Maker 2.");
+                int sm35_remove_at = -1;
+                for (size_t i = 0; i < g_cfg.sm35.size(); i++) {
+                    ImGui::PushID(400 + (int)i);
+                    const Check &c = sm35checks[i];
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextColored(c.ok ? (c.warn ? WARN : GOOD) : BAD, "%s", c.ok ? (c.warn ? "!" : "OK") : "X");
+                    ImGui::SameLine();
+                    ImGui::TextUnformatted(base_name(g_cfg.sm35[i]).c_str());
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", g_cfg.sm35[i].c_str());
+                    ImGui::SameLine();
+                    ImGui::TextColored(c.ok ? DIM : BAD, "- %s", c.text.c_str());
+                    float bw = 110 * s;
+                    ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - bw);
+                    if (ImGui::Button("Remove", ImVec2(bw, 0))) sm35_remove_at = (int)i;
+                    ImGui::PopID();
+                }
+                if (sm35_remove_at >= 0) {
+                    g_cfg.sm35.erase(g_cfg.sm35.begin() + sm35_remove_at);
+                    sm35_redo_dirty = true;
+                    config_save();
+                }
+                if (sm35_in_place && sm35_lib_ok)
+                    wrapped(GOOD, "Ready: Super Mario Bros. 35 1.0.2 (in %s).", g_sm35_root.c_str());
+                else if (sm35_in_place)
+                    wrapped(WARN, "Files extracted in %s; press Set up and play to compile game code.", g_sm35_root.c_str());
+                else if (g_cfg.sm35.empty())
+                    wrapped(DIM, "Optional - nothing chosen.");
+                if (ImGui::Button("Add NSP / XCI...##sm35")) {
+                    static const SDL_DialogFileFilter f[] = {{"Switch games", "nsp;xci"}, {"All files", "*"}};
+                    std::string st = g_cfg.sm35.empty() ? home_dir() : dialog_start(g_cfg.sm35.back());
+                    SDL_ShowOpenFileDialog(picked, (void *)(intptr_t)PICK_SM35, win, f, 2, st.c_str(), true);
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Add folder...##sm35")) {
+                    std::string st = g_cfg.sm35.empty() ? home_dir() : dialog_start(g_cfg.sm35.back());
+                    SDL_ShowOpenFolderDialog(picked, (void *)(intptr_t)PICK_SM35, win, st.c_str(), true);
+                }
+                ImGui::SameLine();
+                if (!g_cfg.sm35.empty()) {
+                    if (ImGui::Button("Re-check##sm35")) sm35_check_update(true);
+                    ImGui::SameLine();
+                }
+                {
+                    char buf[4096];
+                    snprintf(buf, sizeof buf, "%s", sm35_add_path.c_str());
+                    float aw = 120 * s;
+                    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - aw - ImGui::GetStyle().ItemSpacing.x);
+                    if (ui_input_text("##sm35_add", buf, sizeof buf, 0, "or type / paste a path", "Super Mario Bros. 35"))
+                        sm35_add_path = buf;
+                    ImGui::SameLine();
+                    ImGui::BeginDisabled(trim(sm35_add_path).empty());
+                    if (ImGui::Button("Add##sm35", ImVec2(aw, 0))) {
+                        g_cfg.sm35.push_back(trim(sm35_add_path));
+                        sm35_add_path.clear();
+                        sm35_redo_dirty = true;
+                        config_save();
+                    }
+                    ImGui::EndDisabled();
+                }
+                if (!g_cfg.sm35.empty()) {
+                    pthread_mutex_lock(&g_sm35_lock);
+                    Sm35CheckState cst = g_sm35_check_state;
+                    std::string ctxt = g_sm35_check_text;
+                    pthread_mutex_unlock(&g_sm35_lock);
+                    Check c;
+                    c.ok = (cst != SM35_CHK_ERR);
+                    c.warn = (cst == SM35_CHK_RUNNING);
+                    c.text = ctxt;
+                    status_line(c, 0);
+                }
+                ImGui::EndChild();
                 settings_card(s, win);
 #ifdef __APPLE__
                 ios_card(game_files_ok(g_root) && !fonts_needed, s);
@@ -1486,7 +1939,7 @@ extern "C" void launcher_run(const char *root) {
                 // ---- the steps
                 card_begin("##run", "", job == 3 ? "Setup stopped" : "Setting up", s);
                 pthread_mutex_lock(&g_lock);
-                for (int i = 0; i < 3; i++) {
+                for (int i = 0; i < 4; i++) {
                     const Step &st = g_steps[i];
                     static const char *const mark[] = {"  ", "..", "OK", "OK", "X "};
                     ImVec4 col = st.state == FAILED ? BAD : st.state == RUNNING ? GOLD : st.state == PENDING ? DIM : GOOD;
@@ -1497,6 +1950,8 @@ extern "C" void launcher_run(const char *root) {
                     if (!st.detail.empty()) wrapped(DIM, "%s", st.detail.c_str());
                     if (i == 0)  // (what setup.py found: the titles in an NSP / XCI, the version, the RomFS)
                         for (auto &f : g_found) wrapped(DIM, "%s", f.c_str());
+                    if (i == 3)
+                        for (auto &f : g_sm35_found) wrapped(DIM, "%s", f.c_str());
                     ImGui::Unindent(48 * s);
                 }
                 std::string what = g_err_what, hint = g_err_hint, log = g_err_log;
@@ -1527,15 +1982,35 @@ extern "C" void launcher_run(const char *root) {
             ImGui::BeginGroup();
             float bh = 64 * s;
             if (job == 0) {
-                const char *label = (files_ready || g_built_wait) && !fonts_needed ? "Play" : "Set up and play";
+                const char *label = (files_ready || g_built_wait) && !fonts_needed && !sm35_needs_setup ? "Play" : "Set up and play";
                 bool ios_busy = false;
 #ifdef __APPLE__
                 ios_busy = g_ios_job == 1;  // (the two builds share the compilers and the cancel)
 #endif
-                bool go = big_button(label, (can_start || files_ready) && !ios_busy, 320 * s, bh);
+                float play_w = sm35_ready ? 220 * s : 320 * s;
+                bool go = big_button(label, (can_start || files_ready) && !ios_busy, play_w, bh);
+                bool go_sm35 = false;
+                if (sm35_ready) {
+                    ImGui::SameLine(0, 14 * s);
+                    ImGui::BeginDisabled(ios_busy || sm35_needs_setup);
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.48f, 0.36f, 1));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.60f, 0.45f, 1));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.28f, 0.68f, 0.50f, 1));
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.96f, 0.96f, 0.90f, 1));
+                    go_sm35 = ImGui::Button("Play Super Mario Bros. 35", ImVec2(0, bh));
+                    ImGui::PopStyleColor(4);
+                    ImGui::EndDisabled();
+                }
                 if (autof && frame == 45 && (can_start || files_ready) && !ios_busy) go = true;  // (test: as if pressed)
-                if (go) {
+                if (go_sm35) {
+                    sm35_check_cancel();
                     config_save();
+                    rt_set_active_game(GAME_KIND_SM35);
+                    play = true;
+                } else if (go) {
+                    sm35_check_cancel();
+                    config_save();
+                    rt_set_active_game(GAME_KIND_SMM2);
                     game_setup_card_save();  // (the card's choices: only what was changed)
                     g_cancel = false;
                     g_job = 1;
@@ -1595,7 +2070,7 @@ extern "C" void launcher_run(const char *root) {
                 key += g_ios_job * 1000 + g_ios_avail * 10000;
 #endif
                 pthread_mutex_lock(&g_lock);
-                for (int i = 0; i < 3; i++) key += g_steps[i].state * (i == 0 ? 1 : i == 1 ? 5 : 25);
+                for (int i = 0; i < 4; i++) key += g_steps[i].state * (i == 0 ? 1 : i == 1 ? 5 : i == 2 ? 25 : 125);
                 pthread_mutex_unlock(&g_lock);
                 double now = SDL_GetTicks() / 1000.0;
                 if (frame >= 30 && (key != last_shot_key || (job == 1 && now - last_shot_t > 30))) {
@@ -1633,7 +2108,8 @@ extern "C" void launcher_run(const char *root) {
         }
         frame++;
     }
-    LOG("[launcher] ready: starting the game\n");
+    LOG("[launcher] ready: starting %s\n", rt_active_game()->title);
+    sm35_check_cancel();
     config_save();
     launcher_boot_env();
 #ifdef __APPLE__
@@ -1644,6 +2120,6 @@ extern "C" void launcher_run(const char *root) {
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext(ctx);
     ImGui::SetCurrentContext(prev);
-    SDL_SetWindowTitle(win, GAME_TITLE);
+    SDL_SetWindowTitle(win, rt_active_game()->title);
 }
 #endif
