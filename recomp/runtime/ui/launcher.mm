@@ -622,7 +622,7 @@ static void *sm35_check_thread(void *arg) {
     int rc = -1;
     for (;;) {
         pthread_mutex_lock(&g_sm35_lock);
-        if (g_sm35_check_proc != p) {
+        if (gen != g_sm35_check_gen.load() || g_sm35_check_proc != p) {
             pthread_mutex_unlock(&g_sm35_lock);
             remove(log.c_str());
             return NULL;
