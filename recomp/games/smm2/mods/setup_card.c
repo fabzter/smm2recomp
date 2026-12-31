@@ -184,6 +184,7 @@ static void write_secret(const char *key, const char *val, char *said, size_t ca
 }
 
 void game_setup_card_save(void) {
+    if (!rt_is_smm2()) return;
     if (!g_loaded) return;
     GameSetupCard *c = &g_card;
     char said[600] = "";
