@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "game_registry.h"
 #include "smm1_audio.h"
 #include "smm1_data.h"
 #include "lyt.h"
@@ -505,6 +506,7 @@ static void mix_voice(Voice *v, float *out, int n, int rate) {
 
 // runtime/services/audio.c: the game's mixed output (interleaved stereo float, rate Hz), just before it is played
 void game_audio_mix(float *stereo, int n, int rate) {
+    if (!rt_is_smm2()) return;
     pthread_mutex_lock(&g_mx);
     float step = 1.0f / (rate / 4.0f);  // the game's sound fades in / out over a quarter of a second
     if (g_game_gain != 1 || g_game_target != 1)

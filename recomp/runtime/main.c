@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "game_registry.h"
 #include "gamebuild.h"
 #include "gamelib.h"
 #include "paths.h"
@@ -19,6 +20,7 @@
 #include "mods.h"
 
 const char *g_romfs_dir;
+_Static_assert(RT_REBOOT_GAME == 1, "game_registry.c REGISTRY_REBOOT_GAME must match RT_REBOOT_GAME");
 
 // rtld normally passes these to nn::init::Start: run every module's init/fini arrays.
 static void run_array(Cpu *c, uint64_t arr, uint64_t size) {
@@ -164,7 +166,8 @@ static void first_launch_build(const char *root) {
 #endif
     GameBuildOpts o = {build_progress, gamebuild_default_jobs()};  // (as the setup screen's build: runtime/build_jobs.h)
     char why[512];
-    if (!gamebuild_run(root, &o, why, sizeof why)) FATAL("building the game code failed: %s (details above)\n", why);
+    if (!gamebuild_run_for(rt_active_game()->kind, root, &o, why, sizeof why))
+        FATAL("building the game code failed: %s (details above)\n", why);
     LOG("[gamebuild] done\n");
 }
 #endif
@@ -174,7 +177,8 @@ static void boot(const char *root) {
     snprintf(exefs, sizeof exefs, "%s/exefs", root);
     snprintf(romfs, sizeof romfs, "%s/romfs", root);
     snprintf(npdm_path, sizeof npdm_path, "%s/main.npdm", exefs);
-    if (!g_romfs_dir) g_romfs_dir = strdup(romfs);
+    free((void *)g_romfs_dir);
+    g_romfs_dir = strdup(romfs);
 
     char why[512];
 #ifdef RT_FIRST_LAUNCH_BUILD
@@ -182,7 +186,7 @@ static void boot(const char *root) {
 #endif
     if (!gamelib_load(root, why, sizeof why)) FATAL("%s\n", why);
     loader_load(exefs);
-    { extern void embed_server_boot(void); embed_server_boot(); }  // (runtime/net/embed_server.h: before the mods' settings)
+    if (rt_is_smm2()) { extern void embed_server_boot(void); embed_server_boot(); }  // (runtime/net/embed_server.h: before the mods' settings)
     { extern void net_config_reload(void); net_config_reload(); }  // (a backend chosen since the last boot: before
                                                                     // the mods, which look at it - ocw.c)
     mods_boot();
@@ -294,13 +298,32 @@ int main(int argc, char **argv) {
 #endif
     const char *root = "extracted";  // (in the data root)
     static char arg_root[1024];
+    bool has_cli_root = false;
     bool setup = false;  // --setup: the setup screen even when everything is there
+    GameKind initial_game = GAME_KIND_SMM2;
+    const char *env_game = getenv("RECOMP_GAME");
+    if (env_game && !strcmp(env_game, "sm35")) initial_game = GAME_KIND_SM35;
+    else if (env_game && !strcmp(env_game, "smm2")) initial_game = GAME_KIND_SMM2;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--play")) continue;  // (no setup screen unless something is missing, as before)
         else if (!strcmp(argv[i], "--setup")) setup = true;
-        else if (argv[i][0] != '-' && !realpath(argv[i], arg_root)) root = argv[i];  // (relative to where we started)
-        else if (argv[i][0] != '-') root = arg_root;
+        else if (!strcmp(argv[i], "--game") && i + 1 < argc) {
+            const char *g = argv[++i];
+            if (!strcmp(g, "sm35")) initial_game = GAME_KIND_SM35;
+            else if (!strcmp(g, "smm2")) initial_game = GAME_KIND_SMM2;
+            else { fprintf(stderr, "unknown game '%s' (expected smm2 or sm35)\n", g); return 1; }
+        } else if (!strcmp(argv[i], "--game")) {
+            fprintf(stderr, "--game requires smm2 or sm35\n");
+            return 1;
+        } else if (argv[i][0] != '-') {
+            has_cli_root = true;
+            root = realpath(argv[i], arg_root) ? arg_root : argv[i];  // (relative to where we started)
+        }
     }
+    rt_gamelib_present_fn = gamelib_present_for;
+    rt_game_reboot_fn = rt_request_reboot;
+    rt_set_active_game(initial_game);
+    GameKind primary_game = initial_game;
     rt_paths_init();  // the data root becomes the working directory (runtime/paths.h)
     {   // tests on a device without a shell (iOS): recomp-test.env in the data root, KEY=value lines, sets the environment
         FILE *f = fopen("recomp-test.env", "r");
@@ -323,12 +346,30 @@ int main(int argc, char **argv) {
     extern void launcher_update_check_start(void);
     launcher_update_check_start();  // (notifies only: the setup screen and the overlay menu's Mods tab)
     for (;;) {
-        if (launcher_needed(root, setup)) launcher_run(root);
+        const GameDescriptor *gd = rt_active_game();
+        const char *boot_root = (has_cli_root && gd->kind == primary_game) ? root : gd->extracted_dir;
+        if (launcher_needed(boot_root, setup)) launcher_run(boot_root);
         else launcher_boot_env();
         setup = false;
-        boot(root);
+#ifndef RECOMP_HEADLESS
+        { extern SDL_Window *ui_window(void); SDL_Window *w = ui_window(); if (w) SDL_SetWindowTitle(w, gd->title); }
+#endif
+        boot(boot_root);
         int kind = ui_run();  // window and input on the main thread; returns when a reboot is requested
         teardown();
-        if (kind == RT_REBOOT_TITLE) setup = true;  // (Quit to Start Screen: the setup screen)
+        GameKind pending = rt_take_pending_game();
+        if (kind == RT_REBOOT_TITLE) {
+            setup = true;  // (Quit to Start Screen: the setup screen)
+        } else if (pending != rt_active_game()->kind) {
+            if (rt_game_ready(pending)) {
+                rt_set_active_game(pending);
+#ifndef RECOMP_HEADLESS
+                { extern SDL_Window *ui_window(void); SDL_Window *w = ui_window(); if (w) SDL_SetWindowTitle(w, rt_active_game()->title); }
+#endif
+            } else {
+                LOG("[reboot] target game %s files missing; returning to start screen\n", rt_game_desc(pending)->id);
+                setup = true;
+            }
+        }
     }
 }

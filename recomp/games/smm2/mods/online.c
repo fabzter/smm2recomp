@@ -21,6 +21,7 @@
 #include <TargetConditionals.h>
 #endif
 
+#include "game_registry.h"
 #include "mod.h"
 #include "ocw.h"
 #include "online_rules.h"
@@ -58,6 +59,7 @@ static volatile bool g_backend_logged_in;
 static volatile bool g_netplay_asked;
 
 bool game_online_error(uint32_t module, uint32_t desc, char *msg, size_t cap) {  // (runtime/game_hooks.c: the game shows an error)
+    if (!rt_is_smm2()) return false;
     bool netplay = g_netplay_asked;
     g_netplay_asked = false;
     if (os_netplay_notice(module, desc, netplay, mod_hy_backend(), msg, cap)) {

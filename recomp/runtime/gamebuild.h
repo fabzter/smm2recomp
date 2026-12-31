@@ -4,6 +4,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
+#include "game_registry.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -24,6 +25,7 @@ int gamebuild_default_jobs(void);
 
 // Builds it (a few minutes). false: why says what went wrong (details in the log).
 bool gamebuild_run(const char *game_dir, const GameBuildOpts *opts, char *why, size_t why_size);
+bool gamebuild_run_for(GameKind kind, const char *game_dir, const GameBuildOpts *opts, char *why, size_t why_size);
 // Its first half: generates the C from <game_dir>/exefs/{main,sdk} into work/ (an existing folder) and compiles each
 // file as it is written, plus gamelib_entry.c. cc / cflags (NULL-terminated argument lists): another compiler and all
 // its flags (-I and -DGAMELIB_ID included; the iPhone build, runtime/iosbuild.c), NULL: the game code library's. The C

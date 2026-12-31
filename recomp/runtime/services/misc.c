@@ -1,6 +1,7 @@
 // Small services: parental control, add-on content, and other mostly-stubbed interfaces.
 #include <string.h>
 
+#include "../game_registry.h"
 #include "../hle.h"
 #include "../ipc.h"
 
@@ -41,7 +42,7 @@ SERVICE("aoc:u", aoc_u) {
     switch (req->cmd) {
     case 2: OUT(uint32_t, 0) = 0; resp_size(resp, 4); break;   // CountAddOnContent
     case 3: OUT(uint32_t, 0) = 0; resp_size(resp, 4); break;   // ListAddOnContent
-    case 5: OUT(uint64_t, 0) = GAME_TITLE_ID + 0x1000; resp_size(resp, 8); break;  // GetAddOnContentBaseId
+    case 5: OUT(uint64_t, 0) = rt_active_game()->title_id + 0x1000; resp_size(resp, 8); break;  // GetAddOnContentBaseId
     case 8: resp->copy_handles[resp->ncopy++] = new_event_handle(); break;
     default: ok_logger(s, req, resp);
     }

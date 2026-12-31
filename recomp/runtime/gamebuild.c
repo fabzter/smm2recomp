@@ -13,6 +13,7 @@
 #include <SDL3/SDL_cpuinfo.h>
 
 #include "build_jobs.h"
+#include "game_registry.h"
 #include "gamelib.h"
 #include "paths.h"
 #include "platform.h"
@@ -174,8 +175,10 @@ bool gamebuild_python(char *out, size_t n) {
     return true;
 }
 
-static bool find_tools(Tools *t, bool need_cc) {
+static bool find_tools_for(Tools *t, GameKind kind, bool need_cc) {
     memset(t, 0, sizeof *t);
+    const GameDescriptor *desc = rt_game_desc(kind);
+    if (!desc) return false;
     const char *e = getenv("LARECOMP_GEN");
     if (e && *e) snprintf(t->gen, sizeof t->gen, "%s", e);
     else if (!rt_resource("lasgen" SEP "lasgen" PLAT_EXE_SUFFIX, NULL, t->gen, sizeof t->gen) &&
@@ -190,11 +193,15 @@ static bool find_tools(Tools *t, bool need_cc) {
     else if (rt_dev_mode() && file_exists("/usr/bin/clang")) snprintf(t->cc, sizeof t->cc, "/usr/bin/clang");
 #endif
     else if (need_cc) return false;
+    const char *hle_pkg = kind == GAME_KIND_SM35 ? "gamelib-src" SEP "sm35" SEP "hle_symbols.txt"
+                                                 : "gamelib-src" SEP "hle_symbols.txt";
+    const char *patches_pkg = kind == GAME_KIND_SM35 ? "gamelib-src" SEP "sm35" SEP "patches.py"
+                                                     : "gamelib-src" SEP "patches.py";
     if (!rt_resource("gamelib-src" SEP "cpu.h", "runtime/cpu.h", t->inc, sizeof t->inc) ||
         !rt_resource("gamelib-src" SEP "gamelib_entry.c", "tools/gamelib_entry.c", t->entry, sizeof t->entry) ||
-        !rt_resource("gamelib-src" SEP "hle_symbols.txt", GAMEBUILD_HLE, t->hle, sizeof t->hle))
+        !rt_resource(hle_pkg, desc->hle_rel, t->hle, sizeof t->hle))
         return false;
-    if (!rt_resource("gamelib-src" SEP "patches.py", GAMEBUILD_PATCHES, t->patches, sizeof t->patches)) t->patches[0] = 0;
+    if (!rt_resource(patches_pkg, desc->patches_rel, t->patches, sizeof t->patches)) t->patches[0] = 0;
     char *s = strrchr(t->inc, '/'), *b = strrchr(t->inc, '\\');
     if (b > s) s = b;
     if (s) *s = 0;
@@ -213,7 +220,7 @@ static bool find_tools(Tools *t, bool need_cc) {
 
 bool gamebuild_available(void) {
     Tools t;
-    return find_tools(&t, true);
+    return find_tools_for(&t, GAME_KIND_SMM2, true);
 }
 
 static void compiler(Args *a, const Tools *t) {
@@ -358,7 +365,8 @@ static void add_cflags(Args *a, const Tools *t) {
 }
 
 // cc / cflags (NULL-terminated): another compiler and its flags (the iPhone build: runtime/iosbuild.c), else ours
-static PlatProc start_compile(const Tools *t, const Unit *u, const char *const *cc, const char *const *cflags) {
+static PlatProc start_compile(const Tools *t, const char *gamelib_id, const Unit *u,
+                              const char *const *cc, const char *const *cflags) {
     Args a = {0};
     if (cc) {
         for (; *cc; cc++) add(&a, *cc);
@@ -366,10 +374,11 @@ static PlatProc start_compile(const Tools *t, const Unit *u, const char *const *
     } else {
         compiler(&a, t);
         add_cflags(&a, t);
-        char inc[1200];
+        char inc[1200], idflag[160];
         snprintf(inc, sizeof inc, "-I%s", t->inc);
+        snprintf(idflag, sizeof idflag, "-DGAMELIB_ID=\"%s\"", gamelib_id ? gamelib_id : GAMELIB_ID);
         add(&a, inc);
-        add(&a, "-DGAMELIB_ID=\"" GAMELIB_ID "\"");
+        add(&a, idflag);
     }
     add(&a, "-c");
     add(&a, u->src);
@@ -391,15 +400,17 @@ int gamebuild_default_jobs(void) {
     return jobs;
 }
 
-bool gamebuild_compile(const char *game_dir, const char *work, const char *const *cc, const char *const *cflags,
-                       const GameBuildOpts *o, char ***objs, char *why, size_t why_size) {
+static bool gamebuild_compile_for(GameKind kind, const char *game_dir, const char *work,
+                                  const char *const *cc, const char *const *cflags,
+                                  const GameBuildOpts *o, char ***objs, char *why, size_t why_size) {
     uint64_t t0 = plat_now_ns();
     static bool registered;
     if (!registered) registered = true, atexit(end_all);
     *objs = NULL;
+    const GameDescriptor *desc = rt_game_desc(kind);
     Tools t;
-    if (!find_tools(&t, cc == NULL)) {
-        snprintf(why, why_size, "the game code builder is missing from this copy of " GAME_TITLE);
+    if (!desc || !find_tools_for(&t, kind, cc == NULL)) {
+        snprintf(why, why_size, "the game code builder is missing from this copy of %s", desc ? desc->title : GAME_TITLE);
         return false;
     }
     // 1. the generator, both modules at once; their finished files are compiled while it goes on
@@ -492,7 +503,7 @@ bool gamebuild_compile(const char *game_dir, const char *work, const char *const
         // compiles
         while (nrun < jobs && (nagain > 0 || next < units.n)) {
             int unit = nagain > 0 ? again[--nagain] : next++;
-            PlatProc p = start_compile(&t, &units.u[unit], cc, cflags);
+            PlatProc p = start_compile(&t, desc->gamelib_id, &units.u[unit], cc, cflags);
             if (!p) { snprintf(why, why_size, "the compiler didn't start"); ok = false; break; }
             run[nrun].p = p, run[nrun].unit = unit, run[nrun].jobs = jobs;
             nrun++;
@@ -569,23 +580,30 @@ void gamebuild_free_objs(char **objs) {
     free(objs);
 }
 
-bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size_t why_size) {
+bool gamebuild_compile(const char *game_dir, const char *work, const char *const *cc, const char *const *cflags,
+                       const GameBuildOpts *o, char ***objs, char *why, size_t why_size) {
+    return gamebuild_compile_for(GAME_KIND_SMM2, game_dir, work, cc, cflags, o, objs, why, why_size);
+}
+
+bool gamebuild_run_for(GameKind kind, const char *game_dir, const GameBuildOpts *o, char *why, size_t why_size) {
     uint64_t t0 = plat_now_ns();
     static bool registered;
     if (!registered) registered = true, atexit(end_all);
     gamebuild_cancel_clear();
+    const GameDescriptor *desc = rt_game_desc(kind);
     Tools t;
-    if (!find_tools(&t, true)) {
-        snprintf(why, why_size, "the game code builder is missing from this copy of " GAME_TITLE);
+    if (!desc || !find_tools_for(&t, kind, true)) {
+        snprintf(why, why_size, "the game code builder is missing from this copy of %s", desc ? desc->title : GAME_TITLE);
         return false;
     }
-    char work[1100], lib[1100], tmp[1100];
+    char work[1100], lib[1100], tmp[1100], id_name[256];
+    snprintf(id_name, sizeof id_name, "%s.id", desc->gamelib_name);
     snprintf(work, sizeof work, "%s" SEP ".gamebuild", game_dir);
-    snprintf(lib, sizeof lib, "%s" SEP "%s", game_dir, GAMELIB_NAME);
-    snprintf(tmp, sizeof tmp, "%s" SEP "%s.tmp", work, GAMELIB_NAME);
+    snprintf(lib, sizeof lib, "%s" SEP "%s", game_dir, desc->gamelib_name);
+    snprintf(tmp, sizeof tmp, "%s" SEP "%s.tmp", work, desc->gamelib_name);
     rt_remove_game_file(game_dir, ".gamebuild");
-    rt_remove_game_file(game_dir, GAMELIB_NAME);
-    rt_remove_game_file(game_dir, GAMELIB_NAME ".id");
+    rt_remove_game_file(game_dir, desc->gamelib_name);
+    rt_remove_game_file(game_dir, id_name);
     mkdir(work, 0755);
     if (t.zig) {  // its caches in the work folder too (deleted below), not ~/.cache: hundreds of MB, used once
         char zc[1200];
@@ -598,8 +616,8 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         setenv("ZIG_LOCAL_CACHE_DIR", zc, 1);
 #endif
     }
-    LOG("[gamebuild] generator %s%s%s, compiler %s%s, %d jobs\n", t.gen, t.gen_script[0] ? " " : "", t.gen_script,
-        t.cc, t.zig ? " cc" : "", o->jobs);
+    LOG("[gamebuild] %s: generator %s%s%s, compiler %s%s, %d jobs\n", desc->id, t.gen, t.gen_script[0] ? " " : "",
+        t.gen_script, t.cc, t.zig ? " cc" : "", o->jobs);
 #if defined(__x86_64__)
     { const char *forced_arch = getenv("LARECOMP_GENARCH");
       LOG("[gamebuild] x86-64 game code: %s (%s)\n", gamebuild_cpu_has_v3() ? "x86-64-v3 (AVX2/FMA/BMI2)" : "x86-64-v2 baseline",
@@ -607,7 +625,7 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
 #endif
 
     char **objs = NULL;
-    bool ok = gamebuild_compile(game_dir, work, NULL, NULL, o, &objs, why, why_size);
+    bool ok = gamebuild_compile_for(kind, game_dir, work, NULL, NULL, o, &objs, why, why_size);
 
     // 2. link
     if (ok) {
@@ -675,7 +693,7 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         const char *forced = getenv("LARECOMP_GENARCH");
         level = forced && *forced ? " forced" : gamebuild_cpu_has_v3() ? " x86-64-v3" : " x86-64-v2";
 #endif
-        if (rename(tmp, lib) != 0 || !(f = fopen(idp, "wb")) || fprintf(f, "%s%s\n", GAMELIB_ID, level) < 0) {
+        if (rename(tmp, lib) != 0 || !(f = fopen(idp, "wb")) || fprintf(f, "%s%s\n", desc->gamelib_id, level) < 0) {
             snprintf(why, why_size, "the game code couldn't be saved");
             ok = false;
         }
@@ -683,7 +701,11 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
     }
     gamebuild_free_objs(objs);
     rt_remove_game_file(game_dir, ".gamebuild");  // the C, the objects, the logs
-    LOG("[gamebuild] %s in %.0fs\n", ok ? "done" : "failed", (double)(plat_now_ns() - t0) / 1e9);
+    LOG("[gamebuild] %s: %s in %.0fs\n", desc->id, ok ? "done" : "failed", (double)(plat_now_ns() - t0) / 1e9);
     if (ok && o->progress) o->progress(1, "Finishing...");
     return ok;
+}
+
+bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size_t why_size) {
+    return gamebuild_run_for(GAME_KIND_SMM2, game_dir, o, why, why_size);
 }

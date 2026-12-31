@@ -51,6 +51,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../../runtime/game_registry.h"
 #include "../../runtime/settings.h"
 #include "mods/mod.h"
 
@@ -119,7 +120,7 @@ static bool low_area_shown(void) {
     return (forced >= 0 ? forced : g_settings.low_area) == LOWAREA_SHOW && renderer_bg_fill_supported();
 }
 
-bool game_native_view_supported(void) { return true; }
+bool game_native_view_supported(void) { return rt_is_smm2(); }
 
 static bool setting_on(void) {
     static int forced = -2;
@@ -247,6 +248,7 @@ static float title_built_w(uint64_t H, uint64_t head, float w) {
 }
 
 void game_view_tick(void) {
+    if (!rt_is_smm2()) return;
     static uint64_t last_H;
     static float put_w, put_h;  // what was written into last_H
     static char last_state[96];
@@ -513,8 +515,9 @@ void native_view_after(Cpu *c, uint64_t addr) {
 }
 
 // ---- the renderers' side (runtime/game_hooks.c), on the present / render threads
-bool widescreen_allowed(void) { return atomic_load(&g_on); }
+bool widescreen_allowed(void) { return rt_is_smm2() && atomic_load(&g_on); }
 double widescreen_shape(double window_shape) {
+    if (!rt_is_smm2()) return window_shape;
     (void)window_shape;
     float w = atomic_load(&g_w), h = atomic_load(&g_h);
     return h > 0 ? (w / h) / (16.0 / 9.0) : 1.0;
@@ -526,6 +529,7 @@ double widescreen_shape(double window_shape) {
 // height from its top), BGFILL_* mode, 0, then the view in world units: left, bottom, width, height (Zoomed snaps
 // to the art's pixels with it). A renderer without the redraw (Vulkan for now) never asks: Repeat.
 bool widescreen_bg_fill(float u[8]) {
+    if (!rt_is_smm2()) return false;
     static uint64_t done = ~0ull;
     int m = fill_mode();
     if (m == BGFILL_REPEAT || !atomic_load(&g_on) || !atomic_load(&g_fill_ok)) return false;
@@ -550,6 +554,7 @@ bool widescreen_bg_fill(float u[8]) {
 // and scaled, with a seam at the top 1/8's line [obs: NSMBU castle, underwater, 2026-12-18].
 bool widescreen_patch_ubo(uint64_t vs_hash, uint64_t fs_hash, int stage, int idx, float *u, uint64_t size) {
     (void)fs_hash;
+    if (!rt_is_smm2()) return false;
     if ((vs_hash != 0x25c497585c9b8f56ull && vs_hash != 0x60032645f7288802ull) || stage != 0 || idx != 1 || size < 48)
         return false;
     if (!atomic_load(&g_on) || env_int("RECOMP_NATIVE_VIEW_NO_BG_QUAD", 0)) return false;
@@ -572,6 +577,7 @@ bool widescreen_patch_ubo(uint64_t vs_hash, uint64_t fs_hash, int stage, int idx
 // is black / clear (share of the target's height from its top).
 bool widescreen_box_draw(uint64_t vs_hash, uint64_t fs_hash);
 bool widescreen_band_fade(uint64_t vs_hash, uint64_t fs_hash, float band[2]) {
+    if (!rt_is_smm2()) return false;
     static uint64_t done = ~0ull;
     float b = atomic_load(&g_band);
     if (!(b > 0) || !atomic_load(&g_on)) return false;
@@ -599,7 +605,7 @@ static const uint64_t k_ui_vs[] = {
 // (The renderers never box a draw that samples a reshaped texture: a pane that draws the scene itself, as the
 // course-in and multiplayer play do with 0x7fa5a6247c63472d, keeps the whole image.)
 bool widescreen_box_draw(uint64_t vs_hash, uint64_t fs_hash) {
-    if (!atomic_load(&g_on)) return false;
+    if (!rt_is_smm2() || !atomic_load(&g_on)) return false;
     static uint64_t extra[16];
     static int nextra = -1, log_draws = -1;
     if (nextra < 0) {
@@ -863,7 +869,7 @@ static int box_ui(uint64_t vs_hash, uint64_t fs_hash, float *ub0, uint64_t ub0_s
 // projection into the box's part of the layer, where the letters are. (Only this program pair: other draws reading
 // the scene, the course-in and multiplayer play, keep the whole image.)
 int widescreen_box_scene_pane(uint64_t vs_hash, uint64_t fs_hash, float *ub0, uint64_t ub0_size, float fx, float fy) {
-    if (!atomic_load(&g_on) || vs_hash != 0xd064ca8d82f2204full || fs_hash != 0xa953ae8cc9f27762ull || !ub0 ||
+    if (!rt_is_smm2() || !atomic_load(&g_on) || vs_hash != 0xd064ca8d82f2204full || fs_hash != 0xa953ae8cc9f27762ull || !ub0 ||
         ub0_size < 140 * 4 || env_int("RECOMP_NATIVE_VIEW_NO_SCENE_PANE", 0))
         return 0;
     for (int k = 0; k < 2; k++) {
@@ -879,6 +885,7 @@ int widescreen_box_scene_pane(uint64_t vs_hash, uint64_t fs_hash, float *ub0, ui
 // (tests: RECOMP_NATIVE_VIEW_RECTS=<first>-<last> logs every draw the renderers ask about in those frames: its
 // programs, what was decided (0 whole image, 1 boxed by the viewport, 2 by its projection) and its layout rect)
 int widescreen_box_ui(uint64_t vs_hash, uint64_t fs_hash, float *ub0, uint64_t ub0_size, float fx, float fy) {
+    if (!rt_is_smm2()) return 0;
     static long first = -2, last = -1;
     if (first == -2) {
         const char *e = getenv("RECOMP_NATIVE_VIEW_RECTS");
@@ -904,7 +911,7 @@ int widescreen_box_ui(uint64_t vs_hash, uint64_t fs_hash, float *ub0, uint64_t u
 // no offset: the blurred background behind menus, shown over the whole image) is left alone.
 bool widescreen_box_sample(uint64_t vs_hash, uint64_t fs_hash, float *ub0, uint64_t ub0_size, float fx, float fy) {
     (void)fs_hash;
-    if (!atomic_load(&g_on) || vs_hash != 0x33067840cc99b18aull || !ub0 || ub0_size < 0x70) return false;
+    if (!rt_is_smm2() || !atomic_load(&g_on) || vs_hash != 0x33067840cc99b18aull || !ub0 || ub0_size < 0x70) return false;
     if (ub0[24] == 1 && ub0[25] == 1 && ub0[22] == 0 && ub0[23] == 0) return false;  // the whole scene
     atomic_store(&g_menu_frame, renderer_present_count());
     // (in course play the menu's sides go to the image's sides (hud_anchor): the panel then reads the scene there)
@@ -1084,7 +1091,7 @@ static bool ui_hit(float x, float y, float *dx, float *dy) {
 // whole image; in the strips beside or above / below the box, through the whole image unless that point is on a pane
 // (it would press a button the finger isn't on): then the game doesn't get the touch.
 int widescreen_touch_map(double bx, double by, double wx, double wy, double *dx, double *dy) {
-    if (!atomic_load(&g_on)) return 0;
+    if (!rt_is_smm2() || !atomic_load(&g_on)) return 0;
     if (!atomic_load(&g_maker)) {  // (course play: through the box, or onto a HUD pane moved to an edge where it shows)
         float mx = 0, my = 0;
         if (atomic_load(&g_play) && ui_hit((float)bx, (float)by, &mx, &my)) *dx = mx, *dy = my;

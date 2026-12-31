@@ -27,13 +27,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "game_registry.h"
 #include "mod.h"
 
 void mod_ini_set(const char *key, const char *val);  // settings.c
 
 static const char *ini_path(void) { return getenv("RECOMP_MOD_INI") ? getenv("RECOMP_MOD_INI") : "smm2mods.ini"; }
 
-bool game_net_config(const char *key, char *out, size_t cap) {
+bool smm2_net_config(const char *key, char *out, size_t cap) {
+    if (!rt_is_smm2()) return false;
     static const char *const keys[] = {"backend", "nex_test_server", "net_hosts", "tls_trust", "tls_ca",
                                        "id_token_file", "nex_token_file", "net_log", "net_log_data"};
     bool known = false;
@@ -54,7 +56,10 @@ bool game_net_config(const char *key, char *out, size_t cap) {
     return found;
 }
 
-void game_net_config_set(const char *key, const char *val) { mod_ini_set(key, val); }
+void smm2_net_config_set(const char *key, const char *val) {
+    if (!rt_is_smm2()) return;
+    mod_ini_set(key, val);
+}
 
 // RECOMP_NET_TRACE_STATES=<file>: log the states the game's state machines enter (the enl session, Network Play's
 // menus ...) while its own NEX client runs. The file (made privately from the player's own game, never shipped) has

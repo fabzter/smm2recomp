@@ -10,6 +10,7 @@
 #include "mod.h"
 #include "romfs_overlay.h"
 #include "smm1/smm1_audio.h"
+#include "../../../runtime/game_registry.h"
 #include "../../../runtime/ui/ingame_options.h"
 
 extern uint64_t renderer_present_count(void);
@@ -234,7 +235,13 @@ RT_ON_RESET(ingame_options_guest_reset) {
     publish_btn_state(false, 0.0f, false, 0);
 }
 
-void game_ingame_option_btn_state(bool *visible, float *alpha, bool *ok_focused) {
+void smm2_ingame_option_btn_state(bool *visible, float *alpha, bool *ok_focused) {
+    if (!rt_is_smm2()) {
+        if (visible) *visible = false;
+        if (alpha) *alpha = 0.0f;
+        if (ok_focused) *ok_focused = false;
+        return;
+    }
     bool vis = atomic_load_explicit(&g_opt_visible, memory_order_acquire);
     uint64_t last_frame = atomic_load_explicit(&g_opt_last_frame, memory_order_relaxed);
     uint32_t bits = atomic_load_explicit(&g_opt_alpha_bits, memory_order_relaxed);
@@ -327,7 +334,8 @@ static void ensure_sfx_preload_async(void) {
     }
 }
 
-void game_ui_sfx(int sfx) {
+void smm2_ui_sfx(int sfx) {
+    if (!rt_is_smm2()) return;
     if (sfx <= UI_SFX_NONE || (size_t)sfx >= sizeof(k_sfx_specs) / sizeof(k_sfx_specs[0])) return;
 
     pthread_mutex_lock(&g_sfx_mu);

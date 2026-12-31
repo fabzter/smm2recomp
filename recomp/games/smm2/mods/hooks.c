@@ -9,6 +9,7 @@
 //     SMM1's); the 1-Ups banked are logged. (They used to count one per award, for the 3-Up Moon, but the game adds up
 //     a frame's 1-Ups before banking them, so the goal's enemy chain - several 1-Ups at once - banked only one.)
 // Otherwise nothing changes.
+#include "game_registry.h"
 #include "mod.h"
 
 #define RUN_OBJECT MAIN_ADDR(0x2c56bb0) // the Endless run: +0x30 current counters, +0x40 counters at course start
@@ -40,6 +41,7 @@ static void retry_rollback(void) {
 }
 
 void smm2_mod_after(Cpu *c, uint64_t addr) {
+    if (!rt_is_smm2()) return;
     extern bool lanky_after(Cpu *c, uint64_t addr);    // (lanky.c: its own hook points, and its own form requests)
     if (lanky_after(c, addr)) return;
     extern bool costume_after(Cpu *c, uint64_t addr);  // (costume.c: its own hook points)

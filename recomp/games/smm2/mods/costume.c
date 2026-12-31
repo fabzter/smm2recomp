@@ -51,6 +51,7 @@
 // pickup; RECOMP_COSTUME_TRY=<frame>:<res> presses "Mystery Mushroom costume now" with that costume at that presented
 // frame; RECOMP_COSTUME_DEBUG=1 logs forms, slots, textures and sounds.
 #include <stdio.h>
+#include "game_registry.h"
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -347,7 +348,7 @@ static Group *group_of(uint64_t holder) {
 
 // runtime/nvn: the builder's 24 x 24 textures for slot 12 (the costume model is the only one of that size it loads)
 void game_texture_init(uint64_t addr, uint32_t width, uint32_t height, uint32_t format) {
-    if (!g_building || width != TEX_W || height != TEX_W || format != TEX_FMT || !g_course[0]) return;
+    if (!rt_is_smm2() || !g_building || width != TEX_W || height != TEX_W || format != TEX_FMT || !g_course[0]) return;
     if (g_new && addr == g_new->addr + (uint64_t)g_new->count * TEX_BYTES) { g_new->count++; return; }
     if (g_ngroups == MAX_GROUPS) drop_group(&g_groups[0]);
     g_new = &g_groups[g_ngroups++];
@@ -356,6 +357,7 @@ void game_texture_init(uint64_t addr, uint32_t width, uint32_t height, uint32_t 
     snprintf(g_new->look, sizeof g_new->look, "%s", g_course);
 }
 void game_texture_final(uint64_t addr) {
+    if (!rt_is_smm2()) return;
     for (int i = 0; i < g_ngroups; i++)
         if (addr >= g_groups[i].addr && addr < g_groups[i].addr + (uint64_t)g_groups[i].count * TEX_BYTES) {
             if (g_debug > 0) LOG("[costume] model %s (character %u) dropped\n", g_groups[i].file, g_groups[i].character);

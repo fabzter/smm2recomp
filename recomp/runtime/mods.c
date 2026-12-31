@@ -1,11 +1,13 @@
 // Mods (mods.h): a folder chosen with RECOMP_MOD_DIR. Nothing is active by default.
 #include "mods.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
+#include "hle.h"
 #include "rt.h"
 
 const char *mods_dir(void) {
@@ -16,17 +18,29 @@ const char *mods_dir(void) {
 // The overlay folders, lowest first, one per line: the active mod's romfs/, then the game's (runtime/game_hooks.c: the
 // player's mods - none with a mod folder, which takes their place - and the files a game's mods generate, which must
 // be served with it: SMM2's costume models are only there)
+static pthread_mutex_t g_overlay_mu = PTHREAD_MUTEX_INITIALIZER;
+static bool g_overlay_ready;
 static char g_overlay[16384 + 1100];
-static void overlay_once(void) {
-    extern const char *game_romfs_overlay(void);  // (a game's own: none by default)
-    const char *d = mods_dir(), *g = game_romfs_overlay();
-    snprintf(g_overlay, sizeof g_overlay, "%s%s%s%s", d ? d : "", d ? "/romfs\n" : "", g ? g : "",
-             g && *g && g[strlen(g) - 1] != '\n' ? "\n" : "");
+
+RT_ON_RESET(mods_overlay_reset) {
+    pthread_mutex_lock(&g_overlay_mu);
+    g_overlay_ready = false;
+    g_overlay[0] = 0;
+    pthread_mutex_unlock(&g_overlay_mu);
 }
+
 const char *mods_overlay(void) {
-    static pthread_once_t once = PTHREAD_ONCE_INIT;
-    pthread_once(&once, overlay_once);
-    return g_overlay[0] ? g_overlay : NULL;
+    pthread_mutex_lock(&g_overlay_mu);
+    if (!g_overlay_ready) {
+        extern const char *game_romfs_overlay(void);  // (a game's own: none by default)
+        const char *d = mods_dir(), *g = game_romfs_overlay();
+        snprintf(g_overlay, sizeof g_overlay, "%s%s%s%s", d ? d : "", d ? "/romfs\n" : "", g ? g : "",
+                 g && *g && g[strlen(g) - 1] != '\n' ? "\n" : "");
+        g_overlay_ready = true;
+    }
+    const char *res = g_overlay[0] ? g_overlay : NULL;
+    pthread_mutex_unlock(&g_overlay_mu);
+    return res;
 }
 
 bool mods_romfs_override(const char *path, char *out, size_t cap) {

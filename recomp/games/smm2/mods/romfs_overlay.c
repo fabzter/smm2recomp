@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include "mod.h"
+#include "../../../runtime/game_registry.h"
 #include "../../../runtime/platform.h"
 #include "../../../runtime/usermods.h"  // (the player's mods: what generators read first, and what's layered below)  // (mkdir with a mode and plat_remove_tree on every host)
 #include "smm1/lyt.h"  // lyt_yaz0
@@ -504,7 +505,8 @@ static void generate_all(void) {
 // folders (runtime/usermods.h), then the generated files on top (made from the mods' versions), one per line.
 static void overlay_list(void);
 static char g_overlay[16384];
-const char *game_romfs_overlay(void) {
+const char *smm2_romfs_overlay(void) {
+    if (!rt_is_smm2()) return NULL;
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     pthread_once(&once, overlay_list);
     return g_overlay[0] ? g_overlay : NULL;

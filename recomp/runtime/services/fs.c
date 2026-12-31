@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../game_registry.h"
 #include "../hle.h"
 #include "../mods.h"
 #include "../romfs_build.h"
@@ -51,7 +52,7 @@ RT_ON_RESET(fs_reset) {
     rom_files = NULL, rom_nfiles = 0, rom_data_off = 0;
     if (romfs_fd >= 0) close(romfs_fd);
     romfs_fd = -1;
-    g_save_dir = "save";
+    g_save_dir = rt_active_game()->save_dir;
 }
 
 static int rom_cmp(const void *a, const void *b) {
@@ -679,6 +680,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
 
 static Service *open_host_fs(const char *sub) {
     HostFs *fs = calloc(1, sizeof *fs);
+    g_save_dir = rt_active_game()->save_dir;
     if (getenv("LARECOMP_SAVE_DIR")) g_save_dir = getenv("LARECOMP_SAVE_DIR");  // test runs use a scratch copy
     else if (mods_dir()) {  // a mod has its own save slots
         static char seed_save[600];

@@ -270,10 +270,17 @@ endif
 
 # GAMELIB_ID: what the game code library is built from (the generator, the headers it is compiled against, the
 # flags). A library with another id is never loaded.
-GAMELIB_SRCS := tools/gen.py tools/lifter.py tools/analyze.py tools/nso.py tools/passes.py tools/patches.py \
-                tools/simd_c.py tools/gamelib_entry.c $(GAME_HLE) $(wildcard $(GAME_PATCHES)) $(GAME_PATCH_DEPS) \
-                runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h
+COMMON_GAMELIB_SRCS := tools/gen.py tools/lifter.py tools/analyze.py tools/nso.py tools/passes.py tools/patches.py \
+                       tools/simd_c.py tools/gamelib_entry.c
+COMMON_GAMELIB_HDRS := runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h
+GAMELIB_SRCS := $(COMMON_GAMELIB_SRCS) $(GAME_HLE) $(wildcard $(GAME_PATCHES)) $(GAME_PATCH_DEPS) $(COMMON_GAMELIB_HDRS)
 GAMELIB_ID := $(shell (cat $(GAMELIB_SRCS); echo '$(GENFLAGS)') | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
+SMM2_GAMELIB_SRCS := $(COMMON_GAMELIB_SRCS) games/smm2/hle_symbols.txt $(wildcard games/smm2/patches.py) \
+                     $(wildcard games/smm2/mods/*.py) $(COMMON_GAMELIB_HDRS)
+SM35_GAMELIB_SRCS := $(COMMON_GAMELIB_SRCS) $(wildcard games/sm35/hle_symbols.txt) $(wildcard games/sm35/patches.py) \
+                     $(COMMON_GAMELIB_HDRS)
+SMM2_GAMELIB_ID := $(shell (cat $(SMM2_GAMELIB_SRCS); echo '$(GENFLAGS)') | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
+SM35_GAMELIB_ID := $(shell (cat $(SM35_GAMELIB_SRCS); echo '$(GENFLAGS)') | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
 # The generated C must come from the same generator and patches: `make gen` stamps $(GEN)/.gen-<GAMELIB_ID>. Built from
 # older generated code, a library carried the new id without the new patches (the iPad's game code was from
 # 2026-10-18: no OpenCourse World handshake, no relaxed checks), so a stale tree stops the build instead.
@@ -290,6 +297,9 @@ endif
 # refused the library as "built for another version").
 GAMELIB_STAMP := $(B)/gamelib-id/$(GAMELIB_ID)
 $(GAMELIB_STAMP):
+	@mkdir -p $(dir $@) && rm -f $(dir $@)* && touch $@
+DUAL_GAMELIB_STAMP := $(B)/dual-gamelib-id/$(SMM2_GAMELIB_ID)-$(SM35_GAMELIB_ID)
+$(DUAL_GAMELIB_STAMP):
 	@mkdir -p $(dir $@) && rm -f $(dir $@)* && touch $@
 
 RT_OBJ   := $(patsubst %.c,$(B)/rt/%.o,$(patsubst runtime/%,%,$(RT_SRC)))
@@ -325,10 +335,13 @@ $(B)/obj/%.o: $(GEN)/%.c runtime/cpu.h
 $(B)/obj/tools/gamelib_entry.o: tools/gamelib_entry.c $(GAMELIB_SRCS) $(GAMELIB_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(GENFLAGS) -DGAMELIB_ID='"$(GAMELIB_ID)"' $(GAMEDEFS) -c $< -o $@
-$(B)/rt/gamelib.o: $(GAMELIB_SRCS) $(GAMELIB_STAMP)
-$(B)/rt/gamelib.o: RTFLAGS += -DGAMELIB_ID='"$(GAMELIB_ID)"'
-$(B)/rt/gamebuild.o: $(GAMELIB_SRCS) Makefile $(GAMELIB_STAMP)
-$(B)/rt/gamebuild.o: RTFLAGS += -DGAMELIB_ID='"$(GAMELIB_ID)"' -DGAMELIB_CFLAGS='"$(strip $(filter-out -Iruntime,$(GENFLAGS)))"' \
+$(B)/rt/game_registry.o: $(DUAL_GAMELIB_STAMP)
+$(B)/rt/game_registry.o: RTFLAGS += -DSMM2_GAMELIB_ID='"$(SMM2_GAMELIB_ID)"' -DSM35_GAMELIB_ID='"$(SM35_GAMELIB_ID)"'
+$(B)/rt/gamelib.o: $(GAMELIB_SRCS) $(GAMELIB_STAMP) $(DUAL_GAMELIB_STAMP)
+$(B)/rt/gamelib.o: RTFLAGS += -DGAMELIB_ID='"$(GAMELIB_ID)"' -DSMM2_GAMELIB_ID='"$(SMM2_GAMELIB_ID)"' -DSM35_GAMELIB_ID='"$(SM35_GAMELIB_ID)"'
+$(B)/rt/gamebuild.o: $(GAMELIB_SRCS) Makefile $(GAMELIB_STAMP) $(DUAL_GAMELIB_STAMP)
+$(B)/rt/gamebuild.o: RTFLAGS += -DGAMELIB_ID='"$(GAMELIB_ID)"' -DSMM2_GAMELIB_ID='"$(SMM2_GAMELIB_ID)"' -DSM35_GAMELIB_ID='"$(SM35_GAMELIB_ID)"' \
+                                -DGAMELIB_CFLAGS='"$(strip $(filter-out -Iruntime,$(GENFLAGS)))"' \
                                 -DGAMELIB_SHARED='"$(GAMELIB_SHARED)"' -DGAMEBUILD_HLE='"$(GAME_HLE)"' \
                                 -DGAMEBUILD_PATCHES='"$(GAME_PATCHES)"'
 
@@ -686,6 +699,15 @@ test-rumble-mix: build/test_rumble_mix
 	./build/test_rumble_mix
 .PHONY: test-rumble-mix
 
+# Runtime game registry (runtime/game_registry.h): descriptors, hook dispatch, and hot-swap state, no game files
+build/test_game_registry: tools/test_game_registry.c runtime/game_registry.c runtime/game_registry.h
+	@mkdir -p build
+	$(HOSTCC_TEST) -std=gnu11 -O1 -Wall -Iruntime -DSMM2_GAMELIB_ID='"$(SMM2_GAMELIB_ID)"' -DSM35_GAMELIB_ID='"$(SM35_GAMELIB_ID)"' \
+	    -o $@ tools/test_game_registry.c runtime/game_registry.c
+test-game-registry: build/test_game_registry
+	./build/test_game_registry
+.PHONY: test-game-registry
+
 # Unified Option Registry (runtime/ui/options_registry.h): shared option table & predicates, no GUI files
 build/test_options_registry: tools/test_options_registry.c runtime/ui/options_registry_core.c runtime/ui/options_registry.h \
                              runtime/settings.c runtime/settings.h
@@ -761,10 +783,10 @@ test-build-jobs: build/test_build_jobs
 	./build/test_build_jobs
 .PHONY: test-build-jobs
 # ... and gamebuild_compile going on with fewer compilers when one dies (stand-in generator and compiler, no game files)
-build/test_gamebuild_retry: tools/test_gamebuild_retry.c runtime/gamebuild.c runtime/gamebuild.h runtime/build_jobs.h
+build/test_gamebuild_retry: tools/test_gamebuild_retry.c runtime/gamebuild.c runtime/gamebuild.h runtime/game_registry.c runtime/game_registry.h runtime/build_jobs.h
 	@mkdir -p build
 	$(HOSTCC_TEST) -O1 -Wall -pthread -Iruntime $(DEPINC) -DGAMELIB_ID='"test"' -o $@ tools/test_gamebuild_retry.c \
-	    runtime/gamebuild.c
+	    runtime/gamebuild.c runtime/game_registry.c
 test-gamebuild-retry: build/test_gamebuild_retry
 	./build/test_gamebuild_retry
 .PHONY: test-gamebuild-retry

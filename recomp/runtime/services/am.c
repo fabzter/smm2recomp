@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../game_registry.h"
 #include "../hle.h"
 #include "../ipc.h"
 #include "../net/netcfg.h"
@@ -271,7 +272,7 @@ static void application_functions(Service *s, IpcReq *req, IpcResp *resp) {
     }
     case 23:  // GetDisplayVersion (the title screen shows it)
         memset(resp->data, 0, 0x10);
-        snprintf((char *)resp->data, 0x10, "%s", GAME_DISPLAY_VERSION);
+        snprintf((char *)resp->data, 0x10, "%s", rt_active_game()->display_version);
         resp_size(resp, 0x10);
         break;
     case 40: OUT(uint8_t, 0) = 0; resp_size(resp, 1); break;  // NotifyRunning

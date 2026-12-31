@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 
+#include "game_registry.h"
 #include "mod.h"
 
 extern uint64_t g_test_buttons, g_test_buttons_until;  // runtime/game_hooks.c, read by runtime/hle/input.c
@@ -63,6 +64,7 @@ static void tap(int32_t x, int32_t y) {
 
 bool game_pc_key(int scancode, bool cmd, bool shift, bool down, bool repeat) {
     (void)shift;
+    if (!rt_is_smm2()) return false;
     if (!down) return true;  // (a release of a key taken when pressed: runtime/hle/input.c asks only then)
     if (!in_editor() || repeat) return false;
     if (cmd && scancode == SC_Z) {  // undo: the Undodog (B)
@@ -94,6 +96,7 @@ static void *erase_start(void *arg) {  // L first, then the finger: with both at
 }
 
 bool game_pc_mouse(int button, int act, float x, float y) {
+    if (!rt_is_smm2()) return false;
     int32_t gx = (int32_t)(x * 1280), gy = (int32_t)(y * 720);
     if (button == 3) {
         if (act == 0) {
@@ -138,7 +141,7 @@ bool game_pc_mouse(int button, int act, float x, float y) {
 }
 
 bool game_pc_wheel(float dx, float dy, bool shift) {
-    if (!in_editor()) return false;
+    if (!rt_is_smm2() || !in_editor()) return false;
     // a notch: the right stick for a few frames (vertical wheel: left / right; Shift, or a sideways wheel: up / down)
     float h = shift ? 0 : -dy, v = shift ? dy : 0;
     if (dx) h = dx;

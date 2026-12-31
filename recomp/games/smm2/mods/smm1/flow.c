@@ -860,9 +860,10 @@ static void *worker(void *arg) {
 }
 
 #ifndef SMM1UI_STANDALONE
+#include "game_registry.h"
 extern uint64_t renderer_present_count(void);
 
-bool game_overlay_captured(void) { return F.captured; }
+bool game_overlay_captured(void) { return rt_is_smm2() && F.captured; }
 // the run side may start a course: the card is up, or none of the full screens is
 bool hundred_flow_ready_to_start(void) { return F.may_start; }
 uint64_t game_input_mask(void) { return ~0ull; }  // (in a course every button is the game's: SMM2's own skip)
@@ -904,6 +905,7 @@ static const uint8_t *other_mods_image(int *w, int *h, int *full, uint64_t *seq)
 // frame hidden), or NULL for none. *seq changes
 // with the image. The pointer stays valid until the next call.
 const uint8_t *game_overlay_image(int *w, int *h, int *full, uint64_t *seq) {
+    if (!rt_is_smm2()) return NULL;
     static bool test_read;
     if (!test_read) {
         test_read = true;

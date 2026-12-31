@@ -20,6 +20,7 @@
 #include "mbedtls/entropy.h"
 #include "mbedtls/md.h"
 
+#include "../game_registry.h"
 #include "../hle.h"
 #include "netcfg.h"
 
@@ -135,11 +136,12 @@ size_t net_id_token(char *out, size_t cap) {
         else if (tn) LOG("[token] nex_token_file: not a token (left out)\n");
     }
     char claims[1024];
+    const GameDescriptor *gd = rt_active_game();
     snprintf(claims, sizeof claims,
              "{\"iss\":\"recomp-local\",\"sub\":\"%016llx\",\"aud\":\"%016llx\",\"iat\":%lld,\"exp\":%lld,"
              "\"jti\":\"%s\",\"typ\":\"id_token\",\"nintendo\":{\"ai\":\"%016llx\",\"av\":\"%s\"},\"tv\":\"%s\"%s}",
-             (unsigned long long)nsa_id, (unsigned long long)GAME_TITLE_ID, now, now + 3 * 3600, jtis,
-             (unsigned long long)GAME_TITLE_ID, GAME_DISPLAY_VERSION, GAME_DISPLAY_VERSION, nnex);
+             (unsigned long long)nsa_id, (unsigned long long)gd->title_id, now, now + 3 * 3600, jtis,
+             (unsigned long long)gd->title_id, gd->display_version, gd->display_version, nnex);
     static const char header[] = "{\"alg\":\"HS256\",\"typ\":\"JWT\",\"kid\":\"recomp-local\"}";
     char *buf = malloc(4096);
     size_t n = b64url((const uint8_t *)header, strlen(header), buf, 4096);

@@ -22,6 +22,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "../../runtime/game_registry.h"
 #include "../../runtime/hle.h"
 #include "../../runtime/padscript.h"
 
@@ -122,7 +123,8 @@ static void finish(const char *why) {
 // runs behind the logo, but it is the screen the game is started from, so its buttons are a menu's. The title is the
 // GamePhaseManager's scene mode 6 (playrec.c, mods/boot.c).
 static _Atomic uint64_t g_player_frame;
-bool game_in_play(void) {
+bool smm2_in_play(void) {
+    if (!rt_is_smm2()) return true;
     extern uint64_t renderer_present_count(void);
     extern bool smm2_on_title(void);  // (playrec.c)
     return renderer_present_count() < g_player_frame + 8 && !smm2_on_title();

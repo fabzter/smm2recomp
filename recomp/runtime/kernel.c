@@ -4,6 +4,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "game_registry.h"
 #include "hle.h"
 #include "kernel.h"
 
@@ -1009,7 +1010,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         case 14: v = STACK_BASE; break;
         case 15: v = STACK_SIZE; break;
         case 16: case 17: v = 0; break;
-        case 18: v = GAME_TITLE_ID; break;  // program id
+        case 18: v = rt_active_game()->title_id; break;  // program id
         case 20: v = 0; break;
         default: r = R_INVALID_ENUM; LOG("[kernel] GetInfo unknown id %u/%llu\n", id0, x[3]);
         }

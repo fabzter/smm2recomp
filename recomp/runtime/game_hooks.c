@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 #include "cpu.h"
+#include "game_registry.h"
 #include "game_rows.h"
 #include "settings.h"
 
@@ -18,7 +19,10 @@
 WEAK const char *game_level_name(void) { return ""; }
 WEAK void romfs_file_read_hook(const char *path) { (void)path; }
 // folders of files a game's mods generate, laid over the RomFS (and over RECOMP_MOD_DIR's: runtime/mods.c)
-WEAK const char *game_romfs_overlay(void) { return NULL; }
+const char *game_romfs_overlay(void) {
+    const GameHooks *h = rt_active_game()->hooks;
+    return (h && h->romfs_overlay) ? h->romfs_overlay() : NULL;
+}
 WEAK int game_gamebanana_id(void) { return 0; }  // (runtime/gamebanana.h: none, no GameBanana list)
 // The game is showing an error (runtime/services/am.c; module, desc: its code as the dialog shows it, e.g. 2306-0116,
 // 0 for none): a game's mod may say what it means for the player instead (msg, true), e.g. that an online backend's
@@ -102,7 +106,14 @@ WEAK void save_editor_frame(uint64_t frame) { (void)frame; }
 
 // ---- input (runtime/hle/input.c)
 WEAK bool mirror_input(void) { return false; }
-WEAK bool game_in_play(void) { return true; }  // the player is in play, not in a menu (menu_ab_swap: no menus known)
+bool game_in_play(void) {  // the player is in play, not in a menu (menu_ab_swap: no menus known)
+    const GameHooks *h = rt_active_game()->hooks;
+    return (h && h->in_play) ? h->in_play() : true;
+}
+bool game_stick_as_dpad(void) {
+    const GameHooks *h = rt_active_game()->hooks;
+    return (h && h->stick_as_dpad) ? h->stick_as_dpad() : false;
+}
 WEAK uint64_t pets_menu_input(uint64_t b, int32_t st[4]) { (void)st; return b; }
 WEAK void input_note_rstick(int32_t ry) { (void)ry; }
 // test scripts' held stick / buttons (frame-limited; 0 = none)
@@ -130,8 +141,16 @@ WEAK const uint8_t *game_overlay_image(int *w, int *h, int *full, uint64_t *seq)
 }
 WEAK bool game_overlay_captured(void) { return false; }
 WEAK uint64_t game_input_mask(void) { return ~0ull; }
-WEAK void game_ui_sfx(int sfx) { (void)sfx; }
-WEAK void game_ingame_option_btn_state(bool *visible, float *alpha, bool *ok_focused) {
+void game_ui_sfx(int sfx) {
+    const GameHooks *h = rt_active_game()->hooks;
+    if (h && h->ui_sfx) h->ui_sfx(sfx);
+}
+void game_ingame_option_btn_state(bool *visible, float *alpha, bool *ok_focused) {
+    const GameHooks *h = rt_active_game()->hooks;
+    if (h && h->ingame_option_btn_state) {
+        h->ingame_option_btn_state(visible, alpha, ok_focused);
+        return;
+    }
     if (visible) *visible = false;
     if (alpha) *alpha = 0.0f;
     if (ok_focused) *ok_focused = false;
@@ -147,14 +166,32 @@ WEAK bool game_lan_config(char *relay, size_t relay_len, char *room, size_t room
 
 // ---- the game's modules are loaded and relocated, nothing of the game has run yet (runtime/mods.c mods_boot, after
 // loader_load): where a game writes into its own loaded image (the whole mapping is read/write, runtime/loader.c)
-WEAK void game_modules_loaded(void) {}
+void game_modules_loaded(void) {
+    const GameHooks *h = rt_active_game()->hooks;
+    if (h && h->modules_loaded) h->modules_loaded();
+}
 
 // ---- the game network stack's settings (runtime/net/netcfg.h), when a game keeps them in its own settings: none
-WEAK bool game_net_config(const char *key, char *out, size_t cap) {
-    (void)key, (void)out, (void)cap;
-    return false;
+bool game_net_config(const char *key, char *out, size_t cap) {
+    const GameHooks *h = rt_active_game()->hooks;
+    return (h && h->net_config) ? h->net_config(key, out, cap) : false;
 }
-WEAK void game_net_config_set(const char *key, const char *val) { (void)key, (void)val; }
+void game_net_config_set(const char *key, const char *val) {
+    const GameHooks *h = rt_active_game()->hooks;
+    if (h && h->net_config_set) h->net_config_set(key, val);
+}
+int game_net_default_backend(void) {
+    const GameHooks *h = rt_active_game()->hooks;
+    return (h && h->net_default_backend) ? h->net_default_backend() : 0;
+}
+const char *game_net_backend_label(int b) {
+    const GameHooks *h = rt_active_game()->hooks;
+    return (h && h->net_backend_label) ? h->net_backend_label(b) : NULL;
+}
+const char *game_net_backend_desc(int b) {
+    const GameHooks *h = rt_active_game()->hooks;
+    return (h && h->net_backend_desc) ? h->net_backend_desc(b) : NULL;
+}
 // ... and a plain-HTTP request of the game's answered by its mods (runtime/services/bsd_host.c): none
 WEAK bool game_http_answer(uint32_t ip, uint16_t port, const void *req, size_t len, uint8_t **resp, size_t *resp_len) {
     (void)ip, (void)port, (void)req, (void)len, (void)resp, (void)resp_len;

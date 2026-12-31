@@ -51,6 +51,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "game_registry.h"
 #include "mod.h"
 
 #define GPM MAIN_ADDR(0x2c57d58)          // GamePhaseManager*: [+0x30]+0x14 the scene mode (6 title, 7 course play)
@@ -89,7 +90,7 @@ extern uint64_t renderer_present_count(void);
 
 // Each player update in the course (games/smm2/trace.c's player hook, `player` the player object).
 void boot_player_updated(uint64_t player) {
-    if (state != IN_COURSE) return;
+    if (!rt_is_smm2() || state != IN_COURSE) return;
     const uint64_t now = renderer_present_count();
     last_update = now;
     const uint64_t pos = g64(player + PLAYER_POS);
@@ -141,6 +142,7 @@ static void configure(void) {
 }
 
 bool boot_holds(void) {
+    if (!rt_is_smm2()) return false;
     if (state < 0) configure();
     return state == WAITING;
 }
@@ -170,6 +172,7 @@ static void request(Cpu *c) {
 }
 
 void boot_game_tick(Cpu *c) {
+    if (!rt_is_smm2()) return;
     if (boot_holds(), state == OFF) return;
     const uint32_t mode = scene_mode();
     static uint32_t last_mode = ~0u;

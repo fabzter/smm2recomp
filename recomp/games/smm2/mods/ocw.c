@@ -27,6 +27,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "../../../runtime/game_registry.h"
 #include "../../../runtime/game_rows.h"
 #include "../../../runtime/net/json.h"
 #include "../../../runtime/net/netcfg.h"
@@ -110,7 +111,8 @@ static bool config_load(void) {
 static void preload_reset(void);
 static void preload_self_test(void);
 
-void game_modules_loaded(void) {
+void smm2_modules_loaded(void) {
+    if (!rt_is_smm2()) return;
     g_ocw.active = false;  // (an in-game reboot onto another backend: the hook makes the game's own call again)
     preload_reset();       // (the backend may be another one now: nothing fetched for the last is served)
     preload_self_test();
@@ -277,6 +279,7 @@ uint8_t *ocw_object_from_cache(uint32_t id, size_t *len) {
 // may reach with backend ocw)
 bool game_http_answer(uint32_t ip, uint16_t port, const void *req, size_t len, uint8_t **resp, size_t *resp_len) {
     (void)ip;
+    if (!rt_is_smm2()) return false;
     const char *host = port == 80 ? preload_domain() : NULL;
     uint32_t id = 0;
     if (!host || !cp_http_answer(host, (const char *)req, len, resp, resp_len, &id)) return false;
