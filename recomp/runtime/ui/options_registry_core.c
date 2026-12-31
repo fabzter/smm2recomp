@@ -287,7 +287,7 @@ static int get_sm35_server_idx(const OptContext *ctx) {
 static void set_sm35_server_idx(const OptContext *ctx, int idx) {
     const char *id = NULL;
     if (sm35_srv_info(ctx, idx, &id, NULL, NULL, NULL, NULL, NULL) && id && id[0]) {
-        strlcpy(g_settings.sm35_server, id, sizeof g_settings.sm35_server);
+        snprintf(g_settings.sm35_server, sizeof g_settings.sm35_server, "%s", id);
     }
 }
 
@@ -345,10 +345,10 @@ static void on_sm35_config_change(const OptContext *ctx) {
 }
 
 static void on_sm35_player_name_change(const OptContext *ctx) {
+    (void)ctx;
     char tmp[sizeof g_settings.sm35_player_name];
     settings_utf8_truncate(tmp, sizeof tmp, g_settings.sm35_player_name, 10);
-    strlcpy(g_settings.sm35_player_name, tmp[0] ? tmp : "Player", sizeof g_settings.sm35_player_name);
-    if (ctx && ctx->sm35_config_changed) ctx->sm35_config_changed();
+    snprintf(g_settings.sm35_player_name, sizeof g_settings.sm35_player_name, "%s", tmp[0] ? tmp : "Player");
 }
 
 static bool pred_has_mods(const OptContext *ctx) {

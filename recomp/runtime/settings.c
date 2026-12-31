@@ -139,9 +139,11 @@ void settings_load(void) {
     char line[256];
     bool tip_key = false, aspect_key = false;
     while (fgets(line, sizeof line, f)) {
-        char key[64];
-        char val[128];
-        if (sscanf(line, " %63[^= ] = %127[^\n]", key, val) < 1) continue;
+        char key[64] = "";
+        char val[128] = "";
+        int ntok = sscanf(line, " %63[^= ] = %127[^\n]", key, val);
+        if (ntok < 1) continue;
+        if (ntok < 2) val[0] = 0;
         if (!strcmp(key, "rando_seed")) {
             if (sscanf(line, " %63[^= ] = %127[^\n]", key, val) != 2) val[0] = 0;
             strlcpy(g_settings.rando_seed, val, sizeof g_settings.rando_seed);
@@ -226,22 +228,21 @@ void settings_load(void) {
         else if (!strcmp(key, "rumble_strength"))
             g_settings.rumble_strength = !strcmp(val, "low") ? 0 : !strcmp(val, "high") ? 2 : 1;
         else if (!strcmp(key, "sm35_server")) {
-            if (sscanf(line, " %63[^= ] = %127[^\n]", key, val) != 2) val[0] = 0;
             trim_cr_ws(val);
             strlcpy(g_settings.sm35_server, val[0] ? val : "bros35_public", sizeof g_settings.sm35_server);
         } else if (!strcmp(key, "sm35_custom_host")) {
-            if (sscanf(line, " %63[^= ] = %127[^\n]", key, val) != 2) val[0] = 0;
             trim_cr_ws(val);
             strlcpy(g_settings.sm35_custom_host, val, sizeof g_settings.sm35_custom_host);
         } else if (!strcmp(key, "sm35_bot_matches")) {
             trim_cr_ws(val);
             g_settings.sm35_bot_matches = parse_sm35_bot_mode(val);
         } else if (!strcmp(key, "sm35_match_wait")) {
-            g_settings.sm35_match_wait = clamp_sm35_match_wait(atoi(val));
+            trim_cr_ws(val);
+            if (val[0]) g_settings.sm35_match_wait = clamp_sm35_match_wait(atoi(val));
         } else if (!strcmp(key, "sm35_practice_offline")) {
-            g_settings.sm35_practice_offline = atoi(val) != 0;
+            trim_cr_ws(val);
+            if (val[0]) g_settings.sm35_practice_offline = atoi(val) != 0;
         } else if (!strcmp(key, "sm35_player_name")) {
-            if (sscanf(line, " %63[^= ] = %127[^\n]", key, val) != 2) val[0] = 0;
             trim_cr_ws(val);
             settings_utf8_truncate(g_settings.sm35_player_name, sizeof g_settings.sm35_player_name, val, 10);
             if (!g_settings.sm35_player_name[0])

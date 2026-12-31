@@ -208,6 +208,7 @@ static void test_visibility_and_enable_predicates(void) {
 // Mock presenter driving specific option mutations by label
 typedef struct {
     const char *target_label;
+    const char *next_text;
     float next_float;
     int next_int;
     bool next_bool;
@@ -275,7 +276,14 @@ static bool mock_act(const char *l, const char *v, const char *d, bool up, void 
     (void)l; (void)v; (void)d; (void)up; (void)u; return false;
 }
 static bool mock_text(const char *l, char *b, size_t c, const char *p, const char *d, void *u) {
-    (void)l; (void)b; (void)c; (void)p; (void)d; (void)u; return false;
+    (void)p; (void)d;
+    MockState *m = (MockState *)u;
+    if (m && m->target_label && !strcmp(l, m->target_label) && m->next_text && c > 0) {
+        snprintf(b, c, "%s", m->next_text);
+        m->mutated = true;
+        return true;
+    }
+    return false;
 }
 
 static const OptPresenter kMockPresenter = {
@@ -543,6 +551,14 @@ static void test_sm35_tab_in_sm35_and_conditional_rows(void) {
     options_render_tab(OPT_TAB_SM35, &ctx, &kMockPresenter, &bm);
     CHECK(bm.mutated && g_settings.sm35_bot_matches == 2 && g_sm35_cfg_changed_calls == 1,
           "Bot Matches updated and notified config callback");
+
+    // Changing Player Name truncates to 10 chars without invoking sm35_config_changed()
+    g_sm35_cfg_changed_calls = 0;
+    MockState pn = {.target_label = "Player Name", .next_text = "SuperMario35X"};
+    options_render_tab(OPT_TAB_SM35, &ctx, &kMockPresenter, &pn);
+    CHECK(pn.mutated && !strcmp(g_settings.sm35_player_name, "SuperMario") && g_sm35_cfg_changed_calls == 0,
+          "Player Name truncated without calling sm35_config_changed (name=%s, calls=%d)",
+          g_settings.sm35_player_name, g_sm35_cfg_changed_calls);
 
     g_in_sm35 = false;
 }

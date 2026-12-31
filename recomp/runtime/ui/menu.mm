@@ -924,13 +924,23 @@ static bool ctx_sm35_server_info(int index, const char **id_out, const char **la
     return true;
 }
 static void ctx_sm35_server_changed(const char *id) {
+    if (rt_is_sm35()) return;  // Tagged "Restart" inside SM35; persisted for sm35_modules_loaded() on reboot.
+    const char *ev = getenv("RECOMP_SM35_SERVER");
+    if (ev && *ev) return;
     sm35_ensure_presets_loaded();
     if (id && *id) sm35_backend_select(id);
 }
 static void ctx_sm35_config_changed(void) {
-    sm35_backend_set_custom_host(g_settings.sm35_custom_host);
-    sm35_backend_set_bot_policy(g_settings.sm35_bot_matches);
-    sm35_backend_set_match_wait(g_settings.sm35_match_wait);
+    const char *ev_host = getenv("RECOMP_SM35_CUSTOM_HOST");
+    const char *ev_bots = getenv("RECOMP_SM35_BOT_MATCHES");
+    const char *ev_wait = getenv("RECOMP_SM35_MATCH_WAIT");
+    if (!rt_is_sm35()) {
+        if (!ev_host || !*ev_host) sm35_backend_set_custom_host(g_settings.sm35_custom_host);
+        if (!ev_bots || !*ev_bots) sm35_backend_set_bot_policy(g_settings.sm35_bot_matches);
+    }
+    // Inside SM35, Server Address is tagged "Restart" and set_bot_policy resets g_decision mid-session;
+    // only wait timer is safe to update live without clobbering active session state.
+    if (!ev_wait || !*ev_wait) sm35_backend_set_match_wait(g_settings.sm35_match_wait);
 }
 static void ctx_shader_status(int *state, int *items) {
     AheadStatus a = shader_ahead_status();

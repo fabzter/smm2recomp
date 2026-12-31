@@ -77,10 +77,17 @@ static int sm35_roundtrip_check(int mode) {
         if (strcmp(g_settings.sm35_player_name, "あいうえおかきくけこ") != 0) return 23;
         return 0;
     }
-    // Lower clamp (1 -> 5) and empty player_name -> "Player"
-    if (g_settings.sm35_match_wait != 5) return 30;
-    if (g_settings.sm35_bot_matches != 0) return 31;
-    if (strcmp(g_settings.sm35_player_name, "Player") != 0) return 32;
+    if (mode == 2) {
+        // Lower clamp (1 -> 5) and empty player_name -> "Player"
+        if (g_settings.sm35_match_wait != 5) return 30;
+        if (g_settings.sm35_bot_matches != 0) return 31;
+        if (strcmp(g_settings.sm35_player_name, "Player") != 0) return 32;
+        return 0;
+    }
+    // Empty values following non-empty lines must not reuse stale val bytes.
+    if (g_settings.sm35_bot_matches != 0) return 40;
+    if (g_settings.sm35_match_wait != 30) return 41;
+    if (!g_settings.sm35_practice_offline) return 42;
     return 0;
 }
 
@@ -195,12 +202,12 @@ int main(int argc, char **argv) {
               k ? "an unknown rumble strength not read as Medium" : "rumble off / High not read back");
     }
     // Round-trip save/load of all 6 sm35_* keys, UTF-8 truncation, clamping, and empty-value handling
-    strlcpy(g_settings.sm35_server, "revamped", sizeof g_settings.sm35_server);
-    strlcpy(g_settings.sm35_custom_host, "play.example.com:42400", sizeof g_settings.sm35_custom_host);
+    snprintf(g_settings.sm35_server, sizeof g_settings.sm35_server, "%s", "revamped");
+    snprintf(g_settings.sm35_custom_host, sizeof g_settings.sm35_custom_host, "%s", "play.example.com:42400");
     g_settings.sm35_bot_matches = 2;
     g_settings.sm35_match_wait = 45;
     g_settings.sm35_practice_offline = false;
-    strlcpy(g_settings.sm35_player_name, "SuperMario35X", sizeof g_settings.sm35_player_name);
+    snprintf(g_settings.sm35_player_name, sizeof g_settings.sm35_player_name, "%s", "SuperMario35X");
     settings_save();
     f = fopen(path, "r");
     n = f ? fread(text, 1, sizeof text - 1, f) : 0;
@@ -213,7 +220,7 @@ int main(int argc, char **argv) {
     CHECK(strstr(text, "\nsm35_practice_offline = 0\n"), "sm35_practice_offline = 0 saved");
     CHECK(strstr(text, "\nsm35_player_name = SuperMario\n"), "sm35_player_name truncated to 10 chars on save");
 
-    for (int mode = 0; mode < 3; mode++) {
+    for (int mode = 0; mode < 4; mode++) {
         if (mode == 1) {
             f = fopen(path, "w");
             fputs("sm35_custom_host = \n"
@@ -226,6 +233,15 @@ int main(int argc, char **argv) {
             fputs("sm35_bot_matches = bogus\n"
                   "sm35_match_wait = 1\n"
                   "sm35_player_name = \n", f);
+            fclose(f);
+        } else if (mode == 3) {
+            f = fopen(path, "w");
+            fputs("sm35_custom_host = players\n"
+                  "sm35_bot_matches = \n"
+                  "sm35_custom_host = 12\n"
+                  "sm35_match_wait = \n"
+                  "sm35_custom_host = 0\n"
+                  "sm35_practice_offline = \n", f);
             fclose(f);
         }
         fflush(stdout);
