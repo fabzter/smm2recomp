@@ -1,6 +1,6 @@
 // Bindless textures (maxwell/shader.h, ShaderInfo.uses_bindless): the handles a draw's vertices carry, for the
-// Ported from sm35recomp (GPL-3.0-or-later; see recomp/UPSTREAM.md).
 // renderers (Metal: renderer.m; Vulkan: vulkan/exec.c) to bind in the program's bindless slots.
+// Ported from sm35recomp (GPL-3.0-or-later; see recomp/UPSTREAM.md).
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>

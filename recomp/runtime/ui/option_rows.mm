@@ -624,7 +624,7 @@ bool opt_action(const char *label, const char *value, const char *desc, bool upp
 }
 
 static ImGuiID g_text_editing;  // the text row turned into a field (one at a time)
-static std::string g_text_tag, g_text_label;
+static std::string g_text_tag, g_text_label, g_text_orig;
 bool opt_text_editing(const char *label) { return g_text_editing && g_text_editing == ImGui::GetID(label); }
 
 bool opt_text(const char *label, char *buf, size_t cap, const char *hint, const char *desc) {
@@ -639,6 +639,7 @@ bool opt_text(const char *label, char *buf, size_t cap, const char *hint, const 
             editing = id, focus = 2;
             g_text_tag = rtag;
             g_text_label = rlbl;
+            g_text_orig = buf;
             emit_row_sfx(UI_SFX_CONFIRM);
         }
         return false;
@@ -674,14 +675,22 @@ bool opt_text(const char *label, char *buf, size_t cap, const char *hint, const 
         ImGui::PopTextWrapPos();
         ImGui::PopStyleColor();
     }
+    bool cancelled = ui_input_text_cancelled();
+    bool lost_focus = !done && !cancelled && focus == 0 && !active && !paste_hot && !osk_is_open();
+    if (cancelled) {
+        snprintf(buf, cap, "%s", g_text_orig.c_str());
+    } else if (lost_focus && g_text_orig != buf) {
+        done = true;
+    }
     if (done) {
         emit_row_sfx(UI_SFX_CONFIRM);
         if (g_text_tag == "Restart") options_mark_restart_needed(g_text_label.c_str());
     }
-    if (done || ui_input_text_cancelled() || (focus == 0 && !active && !paste_hot && !osk_is_open())) {
+    if (done || cancelled || lost_focus) {
         editing = 0;
         g_text_tag.clear();
         g_text_label.clear();
+        g_text_orig.clear();
     }
     ImGui::PopID();
     return done;

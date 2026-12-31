@@ -87,7 +87,7 @@ static bool online_manager(IpcReq *req, IpcResp *resp) {
         return true;
     case 3: case 142: {  // LoadIdTokenCache -> buffer, u32 size
         IpcBuf *b = out_buf(req, 0);
-        static char jwt[2048];
+        char jwt[2048];
         const char *t = token;
         uint32_t n = sizeof token - 1;
         uint64_t shared;

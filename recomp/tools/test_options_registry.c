@@ -450,6 +450,16 @@ static void test_sm35_tab_in_smm2_installed_vs_missing(void) {
           "sm35.bot_matches has NULL tag outside SM35 (got %s)",
           bmi_smm2 >= 0 && l.tags[bmi_smm2] ? l.tags[bmi_smm2] : "NULL");
 
+    // Server Address has NULL tag outside SM35
+    snprintf(g_settings.sm35_server, sizeof g_settings.sm35_server, "bros35_custom");
+    memset(&l, 0, sizeof l);
+    options_enumerate_tab(OPT_TAB_SM35, &ctx, enum_cb, &l);
+    int chi_smm2 = find_idx(&l, "sm35.custom_host");
+    CHECK(chi_smm2 >= 0 && l.tags[chi_smm2] == NULL,
+          "sm35.custom_host has NULL tag outside SM35 (got %s)",
+          chi_smm2 >= 0 && l.tags[chi_smm2] ? l.tags[chi_smm2] : "NULL");
+    snprintf(g_settings.sm35_server, sizeof g_settings.sm35_server, "bros35_public");
+
     MockState play = {.target_label = "Play Super Mario Bros. 35"};
     options_render_tab(OPT_TAB_SM35, &ctx, &kMockPresenter, &play);
     CHECK(play.mutated && g_switch_calls == 1 && g_last_switch_kind == GAME_KIND_SM35,
@@ -513,9 +523,31 @@ static void test_sm35_tab_in_sm35_and_conditional_rows(void) {
     snprintf(g_settings.sm35_server, sizeof g_settings.sm35_server, "bros35_custom");
     memset(&l, 0, sizeof l);
     options_enumerate_tab(OPT_TAB_SM35, &ctx, enum_cb, &l);
-    CHECK(find_idx(&l, "sm35.custom_host") >= 0, "bros35_custom reveals Server Address");
+    int chi_sm35 = find_idx(&l, "sm35.custom_host");
+    CHECK(chi_sm35 >= 0, "bros35_custom reveals Server Address");
+    CHECK(chi_sm35 >= 0 && l.tags[chi_sm35] && !strcmp(l.tags[chi_sm35], "Restart"),
+          "sm35.custom_host has Restart tag inside SM35 (got %s)",
+          chi_sm35 >= 0 && l.tags[chi_sm35] ? l.tags[chi_sm35] : "NULL");
     CHECK(find_idx(&l, "sm35.bot_matches") >= 0 && find_idx(&l, "sm35.match_wait") >= 0,
           "bros35_custom shows Bot Matches & Wait for Players");
+
+    // Wait for Players is disabled when Bot Matches == 1 (Always bots) and enabled for 0 / 2
+    g_settings.sm35_bot_matches = 1;
+    memset(&l, 0, sizeof l);
+    options_enumerate_tab(OPT_TAB_SM35, &ctx, enum_cb, &l);
+    int mwi = find_idx(&l, "sm35.match_wait");
+    CHECK(mwi >= 0 && l.disabled[mwi], "sm35.match_wait disabled under Always bots");
+    g_settings.sm35_bot_matches = 0;
+    memset(&l, 0, sizeof l);
+    options_enumerate_tab(OPT_TAB_SM35, &ctx, enum_cb, &l);
+    mwi = find_idx(&l, "sm35.match_wait");
+    CHECK(mwi >= 0 && !l.disabled[mwi], "sm35.match_wait enabled under Auto");
+    g_settings.sm35_bot_matches = 2;
+    memset(&l, 0, sizeof l);
+    options_enumerate_tab(OPT_TAB_SM35, &ctx, enum_cb, &l);
+    mwi = find_idx(&l, "sm35.match_wait");
+    CHECK(mwi >= 0 && !l.disabled[mwi], "sm35.match_wait enabled under Players first");
+    g_settings.sm35_bot_matches = 0;
 
     // Conditional rows for community_nex: Server Address shown, Bot Matches & Wait hidden
     snprintf(g_settings.sm35_server, sizeof g_settings.sm35_server, "community_nex");
@@ -570,6 +602,24 @@ static void test_sm35_tab_in_sm35_and_conditional_rows(void) {
     CHECK(pn.mutated && !strcmp(g_settings.sm35_player_name, "SuperMario") && g_sm35_cfg_changed_calls == 0,
           "Player Name truncated without calling sm35_config_changed (name=%s, calls=%d)",
           g_settings.sm35_player_name, g_sm35_cfg_changed_calls);
+
+    // Multi-byte UTF-8 Player Name truncates cleanly on a codepoint boundary to <= 10 codepoints
+    MockState pn_utf8 = {.target_label = "Player Name", .next_text = "123456789\xc3\xa9\xe2\x98\x85"};
+    options_render_tab(OPT_TAB_SM35, &ctx, &kMockPresenter, &pn_utf8);
+    CHECK(pn_utf8.mutated && !strcmp(g_settings.sm35_player_name, "123456789\xc3\xa9"),
+          "Player Name UTF-8 truncated on boundary (name=%s)", g_settings.sm35_player_name);
+
+    // NULL SM35 server callbacks fall back cleanly to the 4 built-in presets
+    OptContext null_cb_ctx = ctx;
+    null_cb_ctx.sm35_server_count = NULL;
+    null_cb_ctx.sm35_server_info = NULL;
+    snprintf(g_settings.sm35_server, sizeof g_settings.sm35_server, "bros35_public");
+    memset(&l, 0, sizeof l);
+    options_enumerate_tab(OPT_TAB_SM35, &null_cb_ctx, enum_cb, &l);
+    int si_fb = find_idx(&l, "sm35.server");
+    CHECK(si_fb >= 0 && l.nchoices[si_fb] == 4,
+          "NULL server callbacks fall back to 4 built-in presets (got %d)",
+          si_fb >= 0 ? l.nchoices[si_fb] : -1);
 
     g_in_sm35 = false;
 }

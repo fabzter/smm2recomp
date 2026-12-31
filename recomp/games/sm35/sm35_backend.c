@@ -512,6 +512,7 @@ static int prov_remote_probe(const Sm35ServerSpec *spec) {
 }
 
 static void clear_target_cache_locked(void) {
+    g_session_gen++;
     g_decision = -1;
     g_fallback_why[0] = 0;
     g_remote_ip = g_nex_ip = g_eagle_ip = 0;
@@ -705,6 +706,9 @@ static bool prov_nex_resolve(const char *host, uint32_t *ip_out) {
         effective_host_port_locked(spec, thost, sizeof thost, &g_nex_port, &g_nex_relay_port);
         g_nex_ip = resolve_ipv4_host_order(thost);
     }
+    if (spec->eagle_host[0] && !g_eagle_ip) {
+        g_eagle_ip = resolve_ipv4_host_order(spec->eagle_host);
+    }
     uint32_t ip = g_nex_ip;
     pthread_mutex_unlock(&g_mu);
     if (!ip) return false;
@@ -718,13 +722,13 @@ static bool prov_nex_map_connect(uint32_t *ip, uint16_t *port, bool *use_tls) {
     uint32_t nip = g_nex_ip, eip = g_eagle_ip;
     uint16_t np = g_nex_port, rp = g_nex_relay_port;
     pthread_mutex_unlock(&g_mu);
-    if (nip && *ip == nip) {
-        if (*port == 443 && np) *port = np;
+    if (eip && *ip == eip && (!nip || nip != eip || (rp && *port == rp))) {
+        if (*port == 443 && rp) *port = rp;
         *use_tls = true;
         return true;
     }
-    if (eip && *ip == eip) {
-        if (*port == 443 && rp) *port = rp;
+    if (nip && *ip == nip) {
+        if (*port == 443 && np) *port = np;
         *use_tls = true;
         return true;
     }
@@ -1048,6 +1052,7 @@ bool sm35_backend_select(const char *id) {
 void sm35_backend_set_bot_policy(int policy) {
     sm35_backend_init();
     pthread_mutex_lock(&g_mu);
+    g_session_gen++;
     g_bot_policy = (policy >= SM35_BOTS_AUTO && policy <= SM35_BOTS_PLAYERS) ? policy : SM35_BOTS_AUTO;
     g_decision = -1;
     g_fallback_why[0] = 0;

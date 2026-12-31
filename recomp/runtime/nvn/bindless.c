@@ -23,11 +23,15 @@ int bindless_gather(const CmdRec *r, bool indexed, const BlStream *s, uint32_t o
         else {
             uint32_t itype = (uint32_t)r->x[1];
             const uint8_t *ip = (const uint8_t *)(uintptr_t)r->x[3];
-            int32_t v = itype == 0 ? ip[i] : itype == 1 ? ((const uint16_t *)ip)[i] : (int32_t)((const uint32_t *)ip)[i];
+            if (!ip) return overflow;
+            int32_t v;
+            if (itype == 0) v = ip[i];
+            else if (itype == 1) { uint16_t u16; memcpy(&u16, ip + (size_t)i * 2, 2); v = u16; }
+            else { uint32_t u32; memcpy(&u32, ip + (size_t)i * 4, 4); v = (int32_t)u32; }
             id = (uint32_t)(v + (int32_t)r->x[4]);
         }
         uint64_t at = id * s->stride + s->off;
-        if (s->size && at + 4 > s->size) continue;
+        if (s->size && (at >= s->size || s->size - at < 4)) continue;
         uint32_t h;
         memcpy(&h, s->data + at, 4);
         if (!h) continue;

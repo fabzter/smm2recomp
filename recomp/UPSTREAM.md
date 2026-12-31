@@ -8,7 +8,7 @@ reorganised toward a shared runtime plus per-game glue. Ideas (and, where noted,
 |---|---|---|---|
 | LAS Recomp | https://github.com/peiikai/LASRecomp | `e9245915d84df3b43a8502fbc7cf5f2292335c20` (main, 2026-10) | MIT, `LICENSE-LASRecomp` |
 | SuperMarioWonderRecomp ("SwitchGamesRecomp") | https://github.com/BelmanteGu/SuperMarioWonderRecomp | `010ed7a596a621c15d3a8dfa5795ca8c3668b066` (main, 2026-10) | MIT; no files taken yet (layout ideas only) |
-| sm35recomp | https://github.com/sm35recomp/sm35recomp | local fork `sm35recomp/recomp/` (2026-12) | GPL-3.0-or-later |
+| sm35recomp | https://github.com/sm35recomp/sm35recomp | `06002382d85584a5da2710808fce3996c77e3117` (local fork `sm35recomp/recomp/`, 2026-12) | GPL-3.0-or-later |
 | bros35 | https://github.com/gminustwo/bros35 | `2b2028a3f838b78c882e1c671a1be9cf05111881` (`main`, 2026-12) | MIT, `games/sm35/server/LICENSE-bros35` |
 
 Third-party code that came with the LAS fork keeps its own license: `third_party/imgui` (MIT, trimmed to the core and

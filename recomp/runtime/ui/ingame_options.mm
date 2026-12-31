@@ -41,6 +41,7 @@ static std::atomic<bool> g_open_atomic{false};
 static std::atomic<bool> g_nav_atomic{false};
 static std::atomic<bool> g_shown_atomic{false};
 static std::atomic<bool> g_debounce_atomic{false};
+static std::atomic<bool> g_chord_any{false};
 static std::atomic<float> g_density{1.0f};
 static IngameBtnRect g_last_btn_rect;
 static std::atomic<float> g_last_disp_w{0.0f};
@@ -61,6 +62,7 @@ static void sync_atomics_locked(void) {
     g_nav_atomic.store(ingame_logic_btn_nav_active(&g_st));
     g_shown_atomic.store(g_st.btn_visible);
     g_debounce_atomic.store(g_st.post_close_debounce);
+    g_chord_any.store(g_st.chord_l_down || g_st.chord_r_down || g_st.chord_minus_down || g_st.chord_fired);
 }
 
 extern "C" void ingame_options_set_density(float pixel_density) {
@@ -168,16 +170,18 @@ bool ingame_options_handle_event(const SDL_Event *e, bool f1_open) {
                      (e->type == SDL_EVENT_GAMEPAD_BUTTON_UP && is_cancel_pad);
     bool cancel_down = (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat && is_cancel_key) ||
                        (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && is_cancel_pad);
-    if (f1_open) {
+    if (f1_open && g_chord_any.load()) {
         pthread_mutex_lock(&g_ig_lock);
         g_st.chord_l_down = g_st.chord_r_down = g_st.chord_minus_down = false;
         g_st.chord_fired = false;
+        sync_atomics_locked();
         pthread_mutex_unlock(&g_ig_lock);
     }
     if (e->type == SDL_EVENT_GAMEPAD_REMOVED) {
         pthread_mutex_lock(&g_ig_lock);
         g_st.chord_l_down = g_st.chord_r_down = g_st.chord_minus_down = false;
         g_st.chord_fired = false;
+        sync_atomics_locked();
         pthread_mutex_unlock(&g_ig_lock);
         return false;
     }
@@ -566,7 +570,7 @@ bool ingame_options_draw(float disp_w, float disp_h, float scale, int safe_x, in
         ImVec2 kts = font->CalcTextSizeA(bfs, FLT_MAX, 0, bkey);
         ImVec2 lts = font->CalcTextSizeA(bfs, FLT_MAX, 0, blbl);
         float px = 12.0f * scale, bh_btn = hdr_h * 0.62f;
-        float bw_btn = kts.x + lts.x + 3.2f * px;
+        float bw_btn = kts.x + lts.x + 3.6f * px;
         ImVec2 bp(wp.x + w - side_pad - bw_btn, wp.y + (hdr_h - bh_btn) * 0.5f);
         ImGui::SetCursorScreenPos(bp);
         ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
@@ -577,12 +581,12 @@ bool ingame_options_draw(float disp_w, float disp_h, float scale, int safe_x, in
                           hot ? IM_COL32(255, 255, 255, 255) : IM_COL32(255, 248, 212, 235), bh_btn * 0.5f);
         dl->AddRect(bp, ImVec2(bp.x + bw_btn, bp.y + bh_btn),
                     hot ? IM_COL32(230, 0, 18, 255) : IM_COL32(180, 134, 16, 255), bh_btn * 0.5f, 0, 2.0f * scale);
-        float kx = bp.x + px * 0.7f, ky = bp.y + (bh_btn - kts.y) * 0.5f;
+        float kx = bp.x + px * 1.15f, ky = bp.y + (bh_btn - kts.y) * 0.5f;
         dl->AddRectFilled(ImVec2(kx - 4 * scale, ky - 2 * scale),
                           ImVec2(kx + kts.x + 4 * scale, ky + kts.y + 2 * scale),
                           IM_COL32(74, 44, 10, 255), 5.0f * scale);
         dl->AddText(font, bfs, ImVec2(kx, ky), IM_COL32(255, 250, 224, 255), bkey);
-        dl->AddText(font, bfs, ImVec2(kx + kts.x + px * 0.8f, ky), IM_COL32(74, 44, 10, 255), blbl);
+        dl->AddText(font, bfs, ImVec2(kx + kts.x + px * 0.75f, ky), IM_COL32(74, 44, 10, 255), blbl);
     }
 
     // ---- 2. Tab Strip (with [L] / [R] badges)
@@ -690,6 +694,7 @@ bool ingame_options_draw(float disp_w, float disp_h, float scale, int safe_x, in
         int ftab = g_ig_focus_tab.load();
         if (ftab == all_tabs[i].id || (ftab == -100 && i == cur_idx)) {
             ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+            ImGui::SetNavCursorVisible(true);
             int ff = g_ig_focus_frames.fetch_add(1) + 1;
             if (ff >= 3) {
                 g_ig_focus_tab.store(-99);

@@ -38,7 +38,10 @@ static JbSlot *jb_find(uint64_t key, uint64_t gen) {
 
 jmp_buf *rt_jb_slot(Cpu *c, uint64_t guest_buf) {
     (void)c;
-    if (!jb_slots) jb_slots = calloc(JB_SLOTS, sizeof *jb_slots);
+    if (!jb_slots) {
+        jb_slots = calloc(JB_SLOTS, sizeof *jb_slots);
+        if (!jb_slots) FATAL("setjmp: out of memory\n");
+    }
     uint64_t gen = atomic_load(&g_jb_gen);
     JbSlot *s = jb_find(guest_buf, gen);
     if (!s) {

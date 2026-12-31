@@ -13,11 +13,16 @@
 
 #include "../hle.h"
 
+static pthread_mutex_t g_unit_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t g_fail_seen[64];
+static int g_fail_n;
+
 static void fail_once(const char *what, uint64_t lr, uint64_t size) {
-    static uint64_t seen[64];
-    static int n;
-    for (int i = 0; i < n; i++) if (seen[i] == lr) return;
-    if (n < 64) seen[n++] = lr;
+    pthread_mutex_lock(&g_unit_lock);
+    for (int i = 0; i < g_fail_n; i++)
+        if (g_fail_seen[i] == lr) { pthread_mutex_unlock(&g_unit_lock); return; }
+    if (g_fail_n < 64) g_fail_seen[g_fail_n++] = lr;
+    pthread_mutex_unlock(&g_unit_lock);
     LOG("[heaps] %s FAILED (size %#llx) from lr %llx\n", what, (unsigned long long)size, (unsigned long long)lr);
 }
 
@@ -33,10 +38,10 @@ static void fail_once(const char *what, uint64_t lr, uint64_t size) {
 // buffer stays unused); freed again in DestroyUnitHeap. LARECOMP_UNIT_HEAP_SCALE overrides (1 = the game's sizes).
 typedef struct { uint64_t head; void *mem; } UnitBuf;
 static UnitBuf g_unit[256];
-static pthread_mutex_t g_unit_lock = PTHREAD_MUTEX_INITIALIZER;
 
 // Reboot: our unit-heap buffers (host memory, not in the guest window) go with the game that made them.
 RT_ON_RESET(heaps_reset) {
+    pthread_mutex_lock(&g_unit_lock);
     for (int i = 0; i < 256; i++)
         if (g_unit[i].mem) {
 #ifdef _WIN32
@@ -46,6 +51,8 @@ RT_ON_RESET(heaps_reset) {
 #endif
             g_unit[i].mem = NULL;
         }
+    g_fail_n = 0;
+    pthread_mutex_unlock(&g_unit_lock);
 }
 
 static int unit_scale(void) {

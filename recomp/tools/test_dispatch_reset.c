@@ -10,9 +10,13 @@
 static const char *const k_test_sym = "_ZN2nn3mem17StandardAllocator10InitializeEPvmb";
 static uint64_t g_fake_sym_addr = 0x7004111100ull;
 static int g_lookup_calls;
+static int g_fn_a_calls, g_fn_b_calls, g_ovr_smm2_calls, g_ovr_sm35_calls;
+static GameKind g_active_kind = GAME_KIND_SMM2;
 
-static void fake_fn_a(Cpu *c) { (void)c; }
-static void fake_fn_b(Cpu *c) { (void)c; }
+static void fake_fn_a(Cpu *c) { (void)c; g_fn_a_calls++; }
+static void fake_fn_b(Cpu *c) { (void)c; g_fn_b_calls++; }
+static void ovr_smm2(Cpu *c) { (void)c; g_ovr_smm2_calls++; }
+static void ovr_sm35(Cpu *c) { (void)c; g_ovr_sm35_calls++; }
 
 static uint64_t g_addrs_a[1] = {0x7000100000ull};
 static GuestFn g_fns_a[1] = {fake_fn_a};
@@ -58,8 +62,9 @@ const char *plat_symbol(uint64_t addr, uint64_t *offset) {
     return "plat";
 }
 const GameDescriptor *rt_active_game(void) {
-    static const GameDescriptor d = {.kind = GAME_KIND_SMM2, .id = "smm2"};
-    return &d;
+    static const GameDescriptor d_smm2 = {.kind = GAME_KIND_SMM2, .id = "smm2"};
+    static const GameDescriptor d_sm35 = {.kind = GAME_KIND_SM35, .id = "sm35"};
+    return g_active_kind == GAME_KIND_SM35 ? &d_sm35 : &d_smm2;
 }
 void rt_unwind_point(void) {}
 void usermods_note_crash(void) {}
@@ -72,6 +77,9 @@ extern const ResetFn __start_resets[] __asm__("section$start$__DATA$__rt_reset")
 extern const ResetFn __stop_resets[] __asm__("section$end$__DATA$__rt_reset");
 #elif defined(__linux__)
 extern const ResetFn __start_resets[], __stop_resets[];
+#elif defined(_WIN32)
+__attribute__((section(".rst$a"), used)) static const ResetFn __start_resets[1];
+__attribute__((section(".rst$z"), used)) static const ResetFn __stop_resets[1];
 #endif
 
 static void run_resets(void) {
@@ -111,6 +119,39 @@ int main(void) {
 
     const char *n2 = rt_host_fn_name((uint64_t)(uintptr_t)fake_fn_b, &off);
     assert(n2 && strcmp(n2, "f_7000200000") == 0);
+
+    // 4. Thread-local dcache invalidates on dispatch_init() (g_dispatch_gen bump) at the same guest address.
+    Cpu cpu = {0};
+    static uint64_t shared_addrs[1] = {0x7000300000ull};
+    g_tbl.main_addrs = shared_addrs;
+    g_tbl.sdk_addrs = shared_addrs;
+    g_tbl.main_fns = g_fns_a;
+    g_tbl.sdk_fns = g_fns_a;
+    g_fn_a_calls = g_fn_b_calls = 0;
+    dispatch_init();
+    cpu.pc = 0x7000300000ull;
+    rt_dispatch(&cpu);
+    assert(g_fn_a_calls == 1 && g_fn_b_calls == 0);
+    g_tbl.main_fns = g_fns_b;
+    g_tbl.sdk_fns = g_fns_b;
+    dispatch_init();
+    cpu.pc = 0x7000300000ull;
+    rt_dispatch(&cpu);
+    assert(g_fn_a_calls == 1 && g_fn_b_calls == 1);
+
+    // 5. hle_override_for() scopes overrides strictly to the matching active game.
+    uint64_t ovr_addr = 0x7000400000ull;
+    hle_override_for(GAME_KIND_SMM2, ovr_addr, ovr_smm2, "ovr_smm2");
+    hle_override_for(GAME_KIND_SM35, ovr_addr, ovr_sm35, "ovr_sm35");
+    g_ovr_smm2_calls = g_ovr_sm35_calls = 0;
+    g_active_kind = GAME_KIND_SMM2;
+    cpu.pc = ovr_addr;
+    rt_dispatch(&cpu);
+    assert(g_ovr_smm2_calls == 1 && g_ovr_sm35_calls == 0);
+    g_active_kind = GAME_KIND_SM35;
+    cpu.pc = ovr_addr;
+    rt_dispatch(&cpu);
+    assert(g_ovr_smm2_calls == 1 && g_ovr_sm35_calls == 1);
 
     printf("dispatch reset: all pass\n");
     return 0;

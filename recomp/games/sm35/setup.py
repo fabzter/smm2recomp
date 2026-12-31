@@ -595,9 +595,9 @@ def setup_from_sources(sources, out, keys, hactool, check_hashes=True):
     say('done')
 
 
-def check_sources(sources, keys, hactool, check_hashes=True):
+def check_sources(sources, keys, hactool, check_hashes=True, out=None):
     """Validate SM35 sources without extracting full RomFS/ExeFS."""
-    exefs, romfs, containers = scan_sources(sources)
+    exefs, romfs, containers = scan_sources(sources, out=out)
     good = [d for d in exefs if exefs_version(d) == '1.0.2']
     if good and romfs:
         ex = good[0]
@@ -609,6 +609,10 @@ def check_sources(sources, keys, hactool, check_hashes=True):
                 if not os.path.isfile(p):
                     raise SetupError('MISSING', f'{name} is missing from the ExeFS folder {ex}',
                                      'Extract the 1.0.2 update\'s ExeFS there.')
+            sdk_id = build_id(os.path.join(ex, 'sdk'))
+            if not sdk_id or not sdk_id.startswith(versions.BUILD_IDS['1.0.2']['sdk']):
+                raise SetupError('WRONG_VERSION', f'sdk is not Super Mario Bros. 35 1.0.2 (build id {(sdk_id or "none")[:16]}...)',
+                                 'Choose the files of Super Mario Bros. 35 with the 1.0.2 update.')
         files = set()
         for d in romfs:
             for root, dirs, fs in os.walk(d, followlinks=True):
@@ -660,7 +664,7 @@ def main():
         if not a.source:
             ap.error('--check requires --source')
         try:
-            check_sources(a.source, a.keys, a.hactool, not a.no_hash_check)
+            check_sources(a.source, a.keys, a.hactool, not a.no_hash_check, out=a.out)
         except SetupError as e:
             say('error', f'{e.code}\t{e.what}\t{e.hint}')
             sys.exit(1)

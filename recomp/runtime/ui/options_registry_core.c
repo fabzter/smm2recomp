@@ -209,6 +209,7 @@ static bool pred_sm35_setup(const OptContext *ctx) {
 }
 
 // Fallback built-in preset list when a standalone caller omits sm35_server_count/sm35_server_info.
+// Mirrors the 4 built-in presets in recomp/games/sm35/sm35_backend.c for headless unit tests.
 typedef struct {
     const char *id, *label, *desc;
     bool supports_bots, supports_custom_host, offline_practice_default;
@@ -255,6 +256,7 @@ static bool sm35_srv_info(const OptContext *ctx, int idx, const char **id_out, c
 
 static int sm35_active_srv_idx(const OptContext *ctx) {
     int n = sm35_srv_count(ctx);
+    if (n > 32) n = 32;  // matches SM35_MAX_PRESETS
     int dflt = 0;
     for (int i = 0; i < n; i++) {
         const char *id = NULL;

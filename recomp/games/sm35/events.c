@@ -81,7 +81,7 @@ static int unzip(const uint8_t *z, size_t n) {
         uint8_t *out = malloc(usize ? usize : 1);
         if (!out) return -1;
         unsigned long dl = usize, sl = csize;
-        bool ok = method == 0 ? (csize == usize && (memcpy(out, z + data, usize), true))
+        bool ok = method == 0 ? (csize == usize && (usize == 0 || (memcpy(out, z + data, usize), true)))
                 : method == 8 && puff(out, &dl, z + data, &sl) == 0 && dl == usize;
         char path[512];
         snprintf(path, sizeof path, EVENTS_ROOT "/%s", name);

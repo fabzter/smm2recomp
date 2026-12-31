@@ -2,6 +2,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -22,7 +23,7 @@ static int hle_count;
 #define MAX_OVERRIDE 1024
 static struct { GameKind game; uint64_t addr; HostFn fn; const char *name; } overrides[MAX_OVERRIDE];
 static int override_count;
-static uint64_t g_dispatch_gen = 1;
+static _Atomic uint64_t g_dispatch_gen = 1;
 
 // Host implementations registered by name (runtime/hle/*.c fill this via HLE_FUNC)
 typedef struct { const char *name; HostFn fn; } HleImpl;
@@ -97,6 +98,7 @@ static void hle_unimplemented(Cpu *c) {
 // small cache: callers pass string literals, so pointer identity is a good key (cleared on reboot / game switch)
 static struct { const char *name; uint64_t addr; } g_sym_cache[64];
 static pthread_mutex_t g_sym_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_byhost_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t (*g_byhost)[2];  // {host address, guest address}, sorted by host address
 static uint64_t g_byhost_n;
 
@@ -104,9 +106,11 @@ RT_ON_RESET(dispatch_cache_reset) {
     pthread_mutex_lock(&g_sym_lock);
     memset(g_sym_cache, 0, sizeof g_sym_cache);
     pthread_mutex_unlock(&g_sym_lock);
+    pthread_mutex_lock(&g_byhost_lock);
     free(g_byhost);
     g_byhost = NULL;
     g_byhost_n = 0;
+    pthread_mutex_unlock(&g_byhost_lock);
 }
 
 uint64_t guest_sym(const char *name) {
@@ -117,7 +121,16 @@ uint64_t guest_sym(const char *name) {
     uint64_t a = loader_find_symbol(name);
     if (!a) FATAL("guest symbol %s not found\n", name);
     pthread_mutex_lock(&g_sym_lock);
-    for (int i = 0; i < 64; i++) if (!g_sym_cache[i].name) { g_sym_cache[i].name = name; g_sym_cache[i].addr = a; break; }
+    bool exists = false;
+    int free_i = -1;
+    for (int i = 0; i < 64; i++) {
+        if (g_sym_cache[i].name == name) { exists = true; break; }
+        if (!g_sym_cache[i].name && free_i < 0) free_i = i;
+    }
+    if (!exists && free_i >= 0) {
+        g_sym_cache[free_i].name = name;
+        g_sym_cache[free_i].addr = a;
+    }
     pthread_mutex_unlock(&g_sym_lock);
     return a;
 }
@@ -142,7 +155,7 @@ void dispatch_init(void) {  // (after gamelib_load)
     uint64_t nm = *g->main_count, ns = *g->sdk_count;
     tables[0] = (FnTable){g->main_addrs, g->main_fns, nm, g->main_addrs[0], g->main_addrs[nm - 1]};
     tables[1] = (FnTable){g->sdk_addrs, g->sdk_fns, ns, g->sdk_addrs[0], g->sdk_addrs[ns - 1]};
-    g_dispatch_gen++;
+    atomic_fetch_add_explicit(&g_dispatch_gen, 1, memory_order_release);
 }
 
 GuestFn dispatch_lookup(uint64_t addr) {
@@ -186,7 +199,7 @@ static GuestFn dispatch_slow(Cpu *c) {
     }
     unsigned h = (unsigned)(pc >> 2) & (DCACHE - 1);
     dcache[h].addr = pc;
-    dcache[h].gen = g_dispatch_gen;
+    dcache[h].gen = atomic_load_explicit(&g_dispatch_gen, memory_order_acquire);
     dcache[h].fn = f;
     return f;
 }
@@ -194,7 +207,8 @@ static GuestFn dispatch_slow(Cpu *c) {
 // Always tail-calls, so chains of indirect jumps don't grow the host stack.
 void rt_dispatch(Cpu *c) {
     unsigned h = (unsigned)(c->pc >> 2) & (DCACHE - 1);
-    GuestFn f = (dcache[h].addr == c->pc && dcache[h].gen == g_dispatch_gen) ? dcache[h].fn : dispatch_slow(c);
+    uint64_t gen = atomic_load_explicit(&g_dispatch_gen, memory_order_acquire);
+    GuestFn f = (dcache[h].addr == c->pc && dcache[h].gen == gen) ? dcache[h].fn : dispatch_slow(c);
     __attribute__((musttail)) return f(c);
 }
 
@@ -216,10 +230,11 @@ static int cmp_host(const void *a, const void *b) {
 }
 const char *rt_host_fn_name(uint64_t pc, uint64_t *offset) {
     static __thread char name[32];
+    pthread_mutex_lock(&g_byhost_lock);
     if (!g_byhost) {
         uint64_t total = tables[0].count + tables[1].count, k = 0;
         uint64_t (*v)[2] = malloc(total * sizeof *v);
-        if (!v) return NULL;
+        if (!v) { pthread_mutex_unlock(&g_byhost_lock); return NULL; }
         for (int t = 0; t < 2; t++)
             for (uint64_t i = 0; i < tables[t].count; i++) {
                 v[k][0] = (uint64_t)(uintptr_t)tables[t].fns[i];
@@ -235,9 +250,14 @@ const char *rt_host_fn_name(uint64_t pc, uint64_t *offset) {
         if (g_byhost[mid][0] <= pc) lo = mid + 1;
         else hi = mid;
     }
-    if (!lo || pc - g_byhost[lo - 1][0] > 0x100000) return NULL;
-    snprintf(name, sizeof name, "f_%llx", (unsigned long long)g_byhost[lo - 1][1]);
-    if (offset) *offset = pc - g_byhost[lo - 1][0];
+    if (!lo || pc - g_byhost[lo - 1][0] > 0x100000) {
+        pthread_mutex_unlock(&g_byhost_lock);
+        return NULL;
+    }
+    uint64_t gaddr = g_byhost[lo - 1][1], haddr = g_byhost[lo - 1][0];
+    pthread_mutex_unlock(&g_byhost_lock);
+    snprintf(name, sizeof name, "f_%llx", (unsigned long long)gaddr);
+    if (offset) *offset = pc - haddr;
     return name;
 }
 

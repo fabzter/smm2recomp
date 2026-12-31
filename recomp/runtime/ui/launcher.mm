@@ -259,7 +259,7 @@ static void config_load(void) {
     g_cfg = Config();
     FILE *f = fopen(INI, "r");
     if (!f) return;
-    char line[4200];
+    char line[16384];
     while (fgets(line, sizeof line, f)) {
         std::string l = line;
         size_t eq = l.find('=');
@@ -676,7 +676,11 @@ static void *sm35_check_thread(void *arg) {
 }
 
 static void sm35_check_update(bool force) {
+    static std::string g_sm35_pending_key;
+    static uint64_t g_sm35_pending_ns = 0;
     if (g_cfg.sm35.empty()) {
+        g_sm35_pending_key.clear();
+        g_sm35_pending_ns = 0;
         pthread_mutex_lock(&g_sm35_lock);
         bool need_reset = !g_sm35_check_key.empty() || g_sm35_check_state != SM35_CHK_IDLE;
         pthread_mutex_unlock(&g_sm35_lock);
@@ -694,7 +698,22 @@ static void sm35_check_update(bool force) {
     pthread_mutex_lock(&g_sm35_lock);
     bool unchanged = !force && key == g_sm35_check_key;
     pthread_mutex_unlock(&g_sm35_lock);
-    if (unchanged) return;
+    if (unchanged) {
+        g_sm35_pending_key.clear();
+        g_sm35_pending_ns = 0;
+        return;
+    }
+    if (!force) {
+        uint64_t now = plat_now_ns();
+        if (key != g_sm35_pending_key) {
+            g_sm35_pending_key = key;
+            g_sm35_pending_ns = now;
+            return;
+        }
+        if (now - g_sm35_pending_ns < 350000000ULL) return;
+    }
+    g_sm35_pending_key.clear();
+    g_sm35_pending_ns = 0;
     sm35_check_cancel();
     uint64_t gen = g_sm35_check_gen.load();
     pthread_mutex_lock(&g_sm35_lock);
@@ -847,7 +866,7 @@ static void *job_thread(void *) {
     bool need_sm35_files = !g_cfg.sm35.empty() && (!sm35_in_place || sm35_stamp_changed(sm35_root));
     bool need_sm35_build = (!g_cfg.sm35.empty() || sm35_in_place) && !gamelib_present_for(GAME_KIND_SM35, sm35_root.c_str());
     bool do_sm35 = need_sm35_files || need_sm35_build;
-    bool need_sm35_sysdata = do_sm35 && !sm35_sysdata_ok();
+    bool need_sm35_sysdata = (do_sm35 || sm35_in_place) && !sm35_sysdata_ok();
     bool have_sysdata_inputs = check_keys(g_cfg.keys).ok && check_firmware(g_cfg.firmware).ok;
     bool run_sysdata = need_fonts || (need_sm35_sysdata && have_sysdata_inputs);
     if ((need_files || run_sysdata || need_sm35_files) && !find_tools(t, why)) {
@@ -906,8 +925,9 @@ static void *job_thread(void *) {
     // 3. the game code (setup.py checked the ExeFS against the known 3.0.3 hashes: a library built from it before is
     // still the right one, wherever the files came from)
     bool built_any = false;
-    float smm2_hi = do_sm35 ? 0.65f : 1.0f;
-    if (!gamelib_present_for(GAME_KIND_SMM2, root.c_str())) {
+    bool need_smm2_build = !gamelib_present_for(GAME_KIND_SMM2, root.c_str());
+    float smm2_hi = do_sm35 ? (need_smm2_build ? 0.65f : 0.25f) : 1.0f;
+    if (need_smm2_build) {
         set_step(2, RUNNING, "Starting...");
         if (!gamebuild_available()) {
             fail(2, "The recompiler isn't there", "Download " GAME_TITLE " again and unpack all of it (zig, tools, python).");
@@ -1661,7 +1681,7 @@ extern "C" void launcher_run(const char *root) {
     std::string add_path, sm35_add_path;
     bool sm35_redo_dirty = true, sm35_redo_cached = false;
     g_sm35_check_key.clear();
-    sm35_check_update(false);
+    sm35_check_update(true);
 #ifdef __APPLE__
     bool quarantined = false;  // a downloaded app macOS hasn't cleared: its helpers may be refused (README: xattr)
     {
@@ -2073,7 +2093,8 @@ extern "C" void launcher_run(const char *root) {
                 else if (g_built_wait)
                     ImGui::TextColored(GOOD, "The game code is ready. Press Play (on a Steam Deck, Gaming Mode is best).");
                 else
-                    ImGui::TextColored(GOOD, "%s", files_ready && !fonts_needed ? "Everything is set up."
+                    ImGui::TextColored(GOOD, "%s", files_ready && !fonts_needed && !sm35_needs_setup ? "Everything is set up."
+                                                   : files_ready && !fonts_needed && sm35_needs_setup ? "Ready to set up Super Mario Bros. 35."
                                                    : files_in_place && !games_ok ? "Your game files are already set up: this version builds its game code from them."
                                                    : "Ready to set up: the first time takes a while.");
                 bool uc = g_cfg.update_check;
