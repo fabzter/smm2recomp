@@ -10,6 +10,8 @@ typedef struct BsdSock BsdSock;
 BsdSock *bsd_sock_ref(int fd);     // the game's socket fd (a reference; NULL: no such host socket)
 void bsd_sock_unref(BsdSock *s);
 uint32_t bsd_sock_peer_ip(BsdSock *s);  // the connected peer (host order), 0 none
+bool bsd_sock_is_plain(BsdSock *s);     // true for plain WebSocket connections (SM35 bros35-server: no TLS)
+bool bsd_sock_is_relay(BsdSock *s);     // true for SM35 bros35 relay connections (RPC_TILE_DEATH tap)
 // Non-blocking I/O on the host socket: bytes moved (0 from recv: closed by the peer), -1 would block, -2 failed
 int bsd_sock_send(BsdSock *s, const void *data, size_t len);
 int bsd_sock_recv(BsdSock *s, void *data, size_t len);

@@ -51,6 +51,8 @@ struct BsdSock {
     uint16_t guest_port;   // the port the game sees as its own (host order), 0 none yet
     uint32_t peer_ip;
     uint16_t peer_port;
+    bool plain_tls;                    // true when SM35 routed this socket without TLS (bros35-server)
+    bool is_relay;                     // true when SM35 routed this socket to a bros35 relay (RPC_TILE_DEATH tap)
     int64_t rcvtimeo_ms, sndtimeo_ms;  // SO_RCVTIMEO / SO_SNDTIMEO (0: none)
     uint8_t *canned;                   // the answer that stands in for the stream (NULL: the real one)
     size_t canned_len, canned_off;
@@ -63,6 +65,10 @@ struct BsdSock {
 
 // The game's mods may answer a plain-HTTP request (runtime/game_hooks.c: none by default); *resp is malloc'd.
 bool game_http_answer(uint32_t ip, uint16_t port, const void *req, size_t len, uint8_t **resp, size_t *resp_len);
+extern bool sm35_net_map_connect(uint32_t *ip, uint16_t *port, bool *use_tls);
+extern bool sm35_net_dest_allowed(uint32_t ip);
+extern bool sm35_net_is_relay_target(uint32_t orig_ip, uint16_t mapped_port);
+extern bool sm35_local_match_active(void);
 
 static BsdSock *table[MAX_FDS];
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -136,6 +142,8 @@ void bsd_sock_unref(BsdSock *s) {
 }
 
 uint32_t bsd_sock_peer_ip(BsdSock *s) { return s ? s->peer_ip : 0; }
+bool bsd_sock_is_plain(BsdSock *s) { return s ? s->plain_tls : false; }
+bool bsd_sock_is_relay(BsdSock *s) { return s ? s->is_relay : false; }
 
 static int fd_new(BsdSock *s) {
     pthread_mutex_lock(&lock);
@@ -455,7 +463,10 @@ static void do_select(IpcReq *req, IpcResp *resp) {
 }
 
 // ---- data
-static bool dest_ok(const BsdSock *s, uint32_t ip) { return s->type == 2 ? net_dest_allowed_udp(ip) : net_dest_allowed(ip); }
+static bool dest_ok(const BsdSock *s, uint32_t ip) {
+    if (rt_is_sm35()) return sm35_net_dest_allowed(ip);
+    return s->type == 2 ? net_dest_allowed_udp(ip) : net_dest_allowed(ip);
+}
 
 static void do_send(BsdSock *s, int fd, IpcReq *req, IpcResp *resp) {
     uint32_t flags = req->cmd == 24 ? 0 : IN(uint32_t, 4);
@@ -577,6 +588,7 @@ static void do_socket(IpcReq *req, IpcResp *resp) {
 }
 
 static uint32_t bind_ip_for(uint32_t ip) {
+    if (rt_is_sm35()) return (!ip && sm35_local_match_active()) ? 0x7f000001 : ip;
     if (ip || net_backend() != NET_BACKEND_LOCAL_NEX) return ip;  // (ocw: INADDR_ANY, the internet is the peer)
     return (net_test_server_ip() >> 24) == 127 ? 0x7f000001 : 0;  // (INADDR_ANY: loopback when the test server is here)
 }
@@ -636,11 +648,26 @@ static void do_connect(BsdSock *s, int fd, IpcReq *req, IpcResp *resp) {
     if (!get_addr(in_buf(req, 0), &ip, &port)) { result(resp, -1, BSD_EINVAL); return; }
     char t[16];
     ip_to_str(ip, t);
-    if (!dest_ok(s, ip)) { log_refused("connect to", ip, port); result(resp, -1, BSD_ENETUNREACH); return; }
+    uint16_t hport = port;
+    if (rt_is_sm35()) {
+        uint32_t orig_ip = ip;
+        uint16_t orig_port = port;
+        bool use_tls = true;
+        if (!sm35_net_map_connect(&ip, &hport, &use_tls)) {
+            log_refused("connect to", orig_ip, orig_port);
+            result(resp, -1, BSD_ENETUNREACH);
+            return;
+        }
+        s->plain_tls = !use_tls;
+        s->is_relay = !use_tls && sm35_net_is_relay_target(orig_ip, hport);
+        ip_to_str(ip, t);
+    } else {
+        if (!dest_ok(s, ip)) { log_refused("connect to", ip, port); result(resp, -1, BSD_ENETUNREACH); return; }
+        hport = net_dest_port(ip, port);  // (the test server's own port for 443)
+    }
     struct sockaddr_in a;
-    uint16_t hport = net_dest_port(ip, port);  // (the test server's own port for 443)
     host_addr(&a, ip, hport);
-    s->peer_ip = ip, s->peer_port = port;
+    s->peer_ip = ip, s->peer_port = rt_is_sm35() ? hport : port;
     int r = connect(s->h, (struct sockaddr *)&a, sizeof a);
     uint32_t err = r == 0 ? 0 : hsock_bsd_errno(hsock_errno());
     if (r != 0 && (err == BSD_EINPROGRESS || err == BSD_EAGAIN) && !s->nonblock) {
@@ -669,7 +696,11 @@ static void do_accept(BsdSock *s, IpcReq *req, IpcResp *resp) {
         hsock_t h = accept(s->h, (struct sockaddr *)&a, &n);
         if (h != HSOCK_BAD) {
             uint32_t ip = ntohl(a.sin_addr.s_addr);
-            if (!net_dest_allowed(ip)) { log_refused("connection from", ip, ntohs(a.sin_port)); hsock_close(h); continue; }
+            if (!(rt_is_sm35() ? sm35_net_dest_allowed(ip) : net_dest_allowed(ip))) {
+                log_refused("connection from", ip, ntohs(a.sin_port));
+                hsock_close(h);
+                continue;
+            }
             hsock_nonblock(h);
             BsdSock *c = calloc(1, sizeof *c);
             c->h = h, c->type = 1, c->peer_ip = ip, c->peer_port = ntohs(a.sin_port), c->guest_port = s->guest_port;

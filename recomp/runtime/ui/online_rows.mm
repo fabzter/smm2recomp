@@ -7,6 +7,7 @@
 #include <string.h>
 #include "option_rows.h"
 extern "C" {
+#include "../game_registry.h"
 #include "../net/netcfg.h"
 }
 
@@ -37,8 +38,10 @@ extern "C" void online_offline_notice(void) {
     const char *menu = "the menu (F1)";
 #endif
     char t[400];
-    snprintf(t, sizeof t, "You're offline. The game needs an online service, even for Course Practice: open %s, "
-             "Online, Choose a service.", menu);
+    if (rt_is_sm35())
+        snprintf(t, sizeof t, "You're offline. Open %s, Mario 35, and choose a server (Local Bots works offline).", menu);
+    else
+        snprintf(t, sizeof t, "You're offline. Open %s, Online, Choose a service.", menu);
     LOG_NOTICE(t);
     menu_notice(t, 8);
 }

@@ -28,6 +28,8 @@
 #include "mbedtls/ctr_drbg.h"
 #include "mbedtls/entropy.h"
 #include "mbedtls/error.h"
+#include "mbedtls/md.h"
+#include "mbedtls/pk.h"
 #include "mbedtls/ssl.h"
 #include "mbedtls/x509_crt.h"
 #include "psa/crypto.h"
@@ -37,6 +39,10 @@
 #include "../net/netcfg.h"
 #include "../net/roots.h"
 #include "bsd.h"
+
+extern bool sm35_net_dest_allowed(uint32_t ip);
+extern int sm35_net_tls_trust(const uint8_t **pin_out, const char **ca_out);
+extern size_t sm35_net_relay_extra_tx(const uint8_t *tx, size_t n, uint8_t *out, size_t cap);
 
 #define SSL_RESULT(d) MAKE_RESULT(123, d)
 #define R_WOULD_BLOCK SSL_RESULT(204)
@@ -61,6 +67,9 @@ typedef struct {
     uint32_t verify_opt, io_mode;
     bool opt[4];
     bool alpn_asked;
+    bool plain;            // plain WebSocket pass-through (SM35 bros35-server: no TLS)
+    bool has_pin;          // NET_TRUST_PIN: check leaf cert SPKI SHA-256 against pin[]
+    uint8_t pin[32];
     bool ready, done, closed, ended;  // ended: the far end finished (said once)
     uint32_t verify_result;  // the last handshake's (0: trusted)
     mbedtls_ssl_context ssl;
@@ -181,13 +190,35 @@ static void roots_load(void) {
 
 static const char *trust_name(NetTrust t) {
     return t == NET_TRUST_ANY     ? "any certificate (local test server)"
-           : t == NET_TRUST_ROOTS  ? "the public roots and the host name"
-                                   : "local test CA";
+           : t == NET_TRUST_ROOTS ? "the public roots and the host name"
+           : t == NET_TRUST_PIN   ? "SPKI SHA-256 pin"
+           : t == NET_TRUST_NONE  ? "plain (no TLS)"
+                                  : "local test CA";
+}
+
+// Verify leaf certificate's SubjectPublicKeyInfo SHA-256 digest in constant time against expected[32].
+static bool verify_spki_pin(const mbedtls_x509_crt *crt, const uint8_t expected[32]) {
+    if (!crt) return false;
+    uint8_t der[2048];
+    int len = mbedtls_pk_write_pubkey_der(&crt->pk, der, sizeof der);
+    if (len <= 0) return false;
+    uint8_t hash[32];
+    if (mbedtls_md(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), der + sizeof der - len, (size_t)len, hash) != 0)
+        return false;
+    uint8_t diff = 0;
+    for (int i = 0; i < 32; i++) diff |= (uint8_t)(hash[i] ^ expected[i]);
+    return diff == 0;
 }
 
 // Set Mbed TLS up for this connection under the trust policy; false = refused (logged)
 static bool conn_setup(SslConn *c) {
     if (c->ready) return true;
+    if (rt_is_sm35() && bsd_sock_is_plain(c->sock)) {
+        c->plain = true;
+        c->ready = true;
+        NLOG("[ssl] plain WebSocket pass-through for SM35 bros35 connection\n");
+        return true;
+    }
     rng_init();
     uint32_t peer = bsd_sock_peer_ip(c->sock);
     char pa[16];
@@ -201,10 +232,16 @@ static bool conn_setup(SslConn *c) {
             snprintf(c->sni, sizeof c->sni, "%s", n);
         }
     }
-    NetTrust trust = net_tls_trust();
-    if (trust == NET_TRUST_ANY && !net_tls_any_allowed(peer)) {
+    const uint8_t *pin = NULL;
+    const char *ca_override = NULL;
+    NetTrust trust = rt_is_sm35() ? (NetTrust)sm35_net_tls_trust(&pin, &ca_override) : net_tls_trust();
+    if (trust == NET_TRUST_ANY && !(rt_is_sm35() ? sm35_net_dest_allowed(peer) : net_tls_any_allowed(peer))) {
         LOG("[ssl] %s (%s): \"accept any certificate\" is for local test servers and the ocw host only: refused\n",
             c->sni, pa);
+        return false;
+    }
+    if (trust == NET_TRUST_PIN && !pin) {
+        LOG("[ssl] %s (%s): SPKI pin trust selected with no valid 64-hex pin: refused\n", c->sni, pa);
         return false;
     }
     mbedtls_ssl_init(&c->ssl);
@@ -214,8 +251,13 @@ static bool conn_setup(SslConn *c) {
     mbedtls_ssl_conf_rng(&c->conf, rng, NULL);
     mbedtls_ssl_conf_min_tls_version(&c->conf, MBEDTLS_SSL_VERSION_TLS1_2);
     mbedtls_ssl_conf_max_tls_version(&c->conf, MBEDTLS_SSL_VERSION_TLS1_2);
+    c->has_pin = false;
     if (trust == NET_TRUST_ANY) {
         mbedtls_ssl_conf_authmode(&c->conf, MBEDTLS_SSL_VERIFY_NONE);
+    } else if (trust == NET_TRUST_PIN) {
+        memcpy(c->pin, pin, 32);
+        c->has_pin = true;
+        mbedtls_ssl_conf_authmode(&c->conf, MBEDTLS_SSL_VERIFY_OPTIONAL);
     } else if (trust == NET_TRUST_ROOTS) {
         // A publicly-signed server (the ocw backend): the chain must end in a root the runtime carries
         // (runtime/net/roots.h: Let's Encrypt's ISRG Root X1 / X2 among them) or one the system bundle has, and
@@ -235,9 +277,10 @@ static bool conn_setup(SslConn *c) {
         mbedtls_ssl_conf_ca_chain(&c->conf, &g_roots, NULL);  // (shared: c->ca stays empty, see roots_load)
         mbedtls_ssl_conf_authmode(&c->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
     } else {
-        int r = mbedtls_x509_crt_parse_file(&c->ca, net_tls_ca_path());
+        const char *ca_file = ca_override ? ca_override : net_tls_ca_path();
+        int r = mbedtls_x509_crt_parse_file(&c->ca, ca_file);
         if (r) {
-            LOG("[ssl] no local test CA at %s (%s): run tools/nex_test_server once to make it\n", net_tls_ca_path(), errstr(r));
+            LOG("[ssl] no local test CA at %s (%s): run tools/nex_test_server once to make it\n", ca_file, errstr(r));
             return false;
         }
         mbedtls_ssl_conf_ca_chain(&c->conf, &c->ca, NULL);
@@ -258,8 +301,23 @@ static bool conn_setup(SslConn *c) {
 // Returns the op's value (>= 0) or a result code in *res.
 typedef int (*SslOp)(SslConn *c, void *buf, size_t n);
 static int op_handshake(SslConn *c, void *b, size_t n) { (void)b, (void)n; return mbedtls_ssl_handshake(&c->ssl); }
-static int op_read(SslConn *c, void *b, size_t n) { return mbedtls_ssl_read(&c->ssl, b, n); }
-static int op_write(SslConn *c, void *b, size_t n) { return mbedtls_ssl_write(&c->ssl, b, n); }
+static int op_read(SslConn *c, void *b, size_t n) {
+    if (c->plain) {
+        int r = bsd_sock_recv(c->sock, b, n);
+        if (r > 0) return r;
+        if (r == 0) return MBEDTLS_ERR_SSL_CONN_EOF;
+        return r == -1 ? MBEDTLS_ERR_SSL_WANT_READ : MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+    }
+    return mbedtls_ssl_read(&c->ssl, b, n);
+}
+static int op_write(SslConn *c, void *b, size_t n) {
+    if (c->plain) {
+        int r = bsd_sock_send(c->sock, b, n);
+        if (r >= 0) return r;
+        return r == -1 ? MBEDTLS_ERR_SSL_WANT_WRITE : MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+    }
+    return mbedtls_ssl_write(&c->ssl, b, n);
+}
 
 static int run(SslConn *c, SslOp op, void *buf, size_t n, uint32_t *res) {
     *res = 0;
@@ -302,7 +360,7 @@ static int run(SslConn *c, SslOp op, void *buf, size_t n, uint32_t *res) {
 }
 
 static void conn_free(SslConn *c) {
-    if (c->ready) {
+    if (c->ready && !c->plain) {
         pthread_mutex_lock(&c->mu);
         if (c->done) mbedtls_ssl_close_notify(&c->ssl);
         mbedtls_ssl_free(&c->ssl);
@@ -324,9 +382,26 @@ static void conn_on_close(Service *s) { conn_free(s->state); s->state = NULL; }
 static void handshake(SslConn *c, IpcReq *req, IpcResp *resp) {
     if (!c->sock) { resp->result = R_NO_SOCKET; return; }
     if (!conn_setup(c)) { resp->result = R_VERIFY_FAILED; return; }
+    if (c->plain) {
+        c->done = true;
+        if (req->cmd == 9) { OUT(uint32_t, 0) = 0, OUT(uint32_t, 4) = 0; resp_size(resp, 8); }
+        return;
+    }
     uint32_t res;
     int r = run(c, op_handshake, NULL, 0, &res);
     if (r < 0) { resp->result = res; return; }
+    if (c->has_pin) {
+        pthread_mutex_lock(&c->mu);
+        const mbedtls_x509_crt *crt = mbedtls_ssl_get_peer_cert(&c->ssl);
+        bool pin_ok = verify_spki_pin(crt, c->pin);
+        pthread_mutex_unlock(&c->mu);
+        if (!pin_ok) {
+            LOG("[ssl] %s: server SPKI SHA-256 does not match configured pin\n", c->sni);
+            c->verify_result = R_VERIFY_FAILED;
+            resp->result = R_VERIFY_FAILED;
+            return;
+        }
+    }
     c->done = true;
     const char *alpn = mbedtls_ssl_get_alpn_protocol(&c->ssl);
     LOG("[ssl] %s: handshake done (%s, %s%s%s)\n", c->sni, mbedtls_ssl_get_version(&c->ssl),
@@ -383,6 +458,16 @@ static void conn_write(SslConn *c, IpcReq *req, IpcResp *resp) {
     int r = run(c, op_write, (void *)(uintptr_t)b->addr, (size_t)b->size, &res);
     if (r < 0) { resp->result = res; return; }
     c->sent += (uint64_t)r;
+    if (c->plain && r > 0 && rt_is_sm35() && bsd_sock_is_relay(c->sock)) {
+        uint8_t extra[1024];
+        size_t k = sm35_net_relay_extra_tx((const uint8_t *)(uintptr_t)b->addr, (size_t)r, extra, sizeof extra);
+        for (size_t at = 0; at < k;) {
+            int s = bsd_sock_send(c->sock, extra + at, k - at);
+            if (s > 0) { at += (size_t)s; continue; }
+            if (s == -1 && bsd_sock_wait(c->sock, true, 500) > 0) continue;
+            break;
+        }
+    }
     OUT(uint32_t, 0) = (uint32_t)r;
 }
 
@@ -428,7 +513,7 @@ static void connection(Service *s, IpcReq *req, IpcResp *resp) {
     case 11: conn_write(c, req, resp); return;
     case 12: {  // Pending -> s32
         pthread_mutex_lock(&c->mu);
-        size_t n = c->npeek + (c->done ? mbedtls_ssl_get_bytes_avail(&c->ssl) : 0);
+        size_t n = c->npeek + (c->done && !c->plain ? mbedtls_ssl_get_bytes_avail(&c->ssl) : 0);
         pthread_mutex_unlock(&c->mu);
         OUT(int32_t, 0) = (int32_t)n;
         resp_size(resp, 4);
@@ -438,7 +523,7 @@ static void connection(Service *s, IpcReq *req, IpcResp *resp) {
     case 14: {  // Poll(u32 events: 1 read, 2 write, 4 except; u32 timeout ms) -> u32 events
         uint32_t ev = IN(uint32_t, 0), tmo = IN(uint32_t, 4), out = 0;
         pthread_mutex_lock(&c->mu);
-        bool buffered = c->npeek || (c->done && mbedtls_ssl_get_bytes_avail(&c->ssl));
+        bool buffered = c->npeek || (c->done && !c->plain && mbedtls_ssl_get_bytes_avail(&c->ssl));
         pthread_mutex_unlock(&c->mu);
         if ((ev & 1) && buffered) out |= 1;
         if (ev & 2) out |= 2;
@@ -451,7 +536,7 @@ static void connection(Service *s, IpcReq *req, IpcResp *resp) {
     case 15: resp->result = c->verify_result; return;  // GetVerifyCertError
     case 16: {  // GetNeededServerCertBufferSize -> u32
         pthread_mutex_lock(&c->mu);
-        const mbedtls_x509_crt *crt = c->done ? mbedtls_ssl_get_peer_cert(&c->ssl) : NULL;
+        const mbedtls_x509_crt *crt = (c->done && !c->plain) ? mbedtls_ssl_get_peer_cert(&c->ssl) : NULL;
         OUT(uint32_t, 0) = crt ? (uint32_t)crt->raw.len : 0;
         pthread_mutex_unlock(&c->mu);
         resp_size(resp, 4);
@@ -473,7 +558,8 @@ static void connection(Service *s, IpcReq *req, IpcResp *resp) {
             char *o = (char *)(uintptr_t)b->addr;
             memset(o, 0, 72);
             pthread_mutex_lock(&c->mu);
-            if (c->done) snprintf(o, 64, "%s", mbedtls_ssl_get_ciphersuite(&c->ssl)), snprintf(o + 64, 8, "TLSv1.2");
+            if (c->done && c->plain) snprintf(o, 64, "PLAIN"), snprintf(o + 64, 8, "NONE");
+            else if (c->done) snprintf(o, 64, "%s", mbedtls_ssl_get_ciphersuite(&c->ssl)), snprintf(o + 64, 8, "TLSv1.2");
             pthread_mutex_unlock(&c->mu);
         }
         return;
@@ -495,7 +581,7 @@ static void connection(Service *s, IpcReq *req, IpcResp *resp) {
     }
     case 27: {  // GetNextAlpnProto -> u32 state, u32 size, buffer
         pthread_mutex_lock(&c->mu);
-        const char *p = c->done ? mbedtls_ssl_get_alpn_protocol(&c->ssl) : NULL;
+        const char *p = (c->done && !c->plain) ? mbedtls_ssl_get_alpn_protocol(&c->ssl) : NULL;
         pthread_mutex_unlock(&c->mu);
         IpcBuf *b = out_buf(req, 0);
         uint32_t n = p ? (uint32_t)strlen(p) : 0;

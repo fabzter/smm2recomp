@@ -133,7 +133,7 @@ GEN_OBJ  := $(patsubst %.c,$(B)/obj/%.o,$(patsubst $(GEN)/%,%,$(GEN_SRC))) $(B)/
 RT_SRC   := $(wildcard runtime/*.c) $(wildcard runtime/hle/*.c) $(wildcard runtime/services/*.c) \
             $(wildcard runtime/nvn/*.c) $(wildcard runtime/nvn/maxwell/*.c) $(PLATFORM_SRC) \
             $(wildcard runtime/net/*.c) \
-            $(GAME_SRC) $(if $(filter smm2,$(GAME)),$(wildcard games/sm35/*.c))
+            $(GAME_SRC) $(if $(filter smm2,$(GAME)),$(wildcard games/sm35/*.c) $(wildcard games/sm35/server/*.c))
 ifeq ($(PLATFORM),windows)
 RT_SRC   += runtime/platform/windows_exports.c  # (what the game code DLL calls in the exe)
 endif
@@ -367,6 +367,9 @@ $(B)/rt/net/roots.o: RTFLAGS += $(MBEDTLS_FLAGS)
 # a game's own glue (games/<game>/*.c), compiled like the runtime; its own headers too (a struct that grows in one
 # must rebuild every file that includes it)
 GAME_HDRS := $(shell find $(GAMEDIR) -name '*.h' -not -path '*/generated/*' 2>/dev/null)
+$(B)/rt/games/sm35/server/%.o: games/sm35/server/%.c $(wildcard games/sm35/server/*.h)
+	@mkdir -p $(dir $@)
+	$(CC) $(RTFLAGS) -Igames/sm35/server -c $< -o $@
 $(B)/rt/games/%.o: games/%.c $(RT_HDRS) $(GAME_HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(RTFLAGS) -c $< -o $@
@@ -798,6 +801,17 @@ build/test_bindless: tools/test_bindless.c runtime/nvn/bindless.c runtime/nvn/bi
 test-bindless: build/test_bindless
 	./build/test_bindless
 .PHONY: test-bindless
+
+# Pluggable SM35 server registry + embedded bros35-server core (games/sm35/sm35_backend.c, games/sm35/server/*.c)
+build/test_sm35_backend: tools/test_sm35_backend.c games/sm35/sm35_backend.c games/sm35/sm35_backend.h \
+                         $(wildcard games/sm35/server/*.c) $(wildcard games/sm35/server/*.h) runtime/net/netcfg.h
+	@mkdir -p build
+	$(HOSTCC_TEST) -std=gnu11 -O1 -Wall -pthread -DSM35_BACKEND_TEST \
+	    -Iruntime -Igames/sm35 -Igames/sm35/server \
+	    -o $@ tools/test_sm35_backend.c games/sm35/sm35_backend.c $(wildcard games/sm35/server/*.c)
+test-sm35-backend: build/test_sm35_backend
+	./build/test_sm35_backend
+.PHONY: test-sm35-backend
 
 # The texture-pool slots a texture knows, emptied when it is finalized (runtime/nvn/texpool_slots.h, #121), no game files
 build/test_texpool_slots: tools/test_texpool_slots.c runtime/nvn/texpool_slots.h

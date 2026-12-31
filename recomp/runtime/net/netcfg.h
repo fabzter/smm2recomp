@@ -56,7 +56,13 @@ typedef enum {
     NET_BACKEND_OCW = 2,  // (2 was nextendo until it shut down, #152; only the keys are saved, never these numbers)
     NET_BACKEND_COUNT
 } NetBackend;
-typedef enum { NET_TRUST_LOCAL_CA = 0, NET_TRUST_ANY = 1, NET_TRUST_ROOTS = 2 } NetTrust;
+typedef enum {
+    NET_TRUST_LOCAL_CA = 0,
+    NET_TRUST_ANY = 1,
+    NET_TRUST_ROOTS = 2,
+    NET_TRUST_NONE = 3,
+    NET_TRUST_PIN = 4,
+} NetTrust;
 
 NetBackend net_backend(void);          // in effect (ours after a failed login: net_backend_fall_back)
 NetBackend net_backend_setting(void);  // as set
@@ -91,6 +97,7 @@ bool net_backend_restart_needed(void);  // the backend chosen differs from the o
 bool net_resolve(const char *name, uint32_t *ip);
 // The last name resolved to ip (TLS: the game connects by address and names the address as the host); false = none
 bool net_name_for_ip(uint32_t ip, char *out, size_t cap);
+void net_remember_name(uint32_t ip, const char *name);
 // May a game socket connect / send to ip (host order)? local-nex: loopback and the redirect table's targets; ocw:
 // loopback and the addresses of its one host. UDP: the same.
 bool net_dest_allowed(uint32_t ip);

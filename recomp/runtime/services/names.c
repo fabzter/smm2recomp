@@ -16,6 +16,8 @@
 #include "../ipc.h"
 #include "../net/netcfg.h"
 
+extern bool sm35_net_resolve(const char *host, uint32_t *ip_out);
+
 enum { EAI_OK = 0, EAI_FAMILY_ = 5, EAI_NONAME_ = 8, EAI_SOCKTYPE_ = 10 };
 enum { HOST_NOT_FOUND_ = 1 };
 
@@ -114,7 +116,8 @@ static int addrinfo(IpcReq *req, uint32_t *size) {
     if (family != 0 && family != 2) return EAI_FAMILY_;
     if (socktype > 2) return EAI_SOCKTYPE_;
     uint32_t ip;
-    bool found = node[0] ? net_resolve(node, &ip) : (ip = (flags & 1) ? 0 : 0x7f000001, true);  // (AI_PASSIVE: any)
+    bool found = node[0] ? (rt_is_sm35() ? sm35_net_resolve(node, &ip) : net_resolve(node, &ip))
+                         : (ip = (flags & 1) ? 0 : 0x7f000001, true);  // (AI_PASSIVE: any)
     char a[16] = "-";
     if (found) ip_to_str(ip, a);
     LOG("[sfdnsres] getaddrinfo \"%s\" port \"%s\": %s\n", node, svc, found ? a : "no such name (not in the redirect table)");
@@ -148,7 +151,7 @@ static int hostbyname(IpcReq *req, uint32_t *size) {
     IpcBuf *out = out_buf(req, 0);
     uint32_t ip;
     *size = 0;
-    bool found = net_resolve(node, &ip);
+    bool found = rt_is_sm35() ? sm35_net_resolve(node, &ip) : net_resolve(node, &ip);
     char a[16] = "-";
     if (found) ip_to_str(ip, a);
     LOG("[sfdnsres] gethostbyname \"%s\": %s\n", node, found ? a : "no such name (not in the redirect table)");

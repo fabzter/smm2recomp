@@ -337,6 +337,10 @@ static void remember(uint32_t ip, const char *name) {
     pthread_mutex_unlock(&rev_lock);
 }
 
+void net_remember_name(uint32_t ip, const char *name) {
+    if (name && *name) remember(ip, name);
+}
+
 void net_ocw_set_target(const char *host, const char *ip) {
     pthread_mutex_lock(&ocw_lock);
     size_t n = 0;

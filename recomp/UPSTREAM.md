@@ -9,7 +9,7 @@ reorganised toward a shared runtime plus per-game glue. Ideas (and, where noted,
 | LAS Recomp | https://github.com/peiikai/LASRecomp | `e9245915d84df3b43a8502fbc7cf5f2292335c20` (main, 2026-10) | MIT, `LICENSE-LASRecomp` |
 | SuperMarioWonderRecomp ("SwitchGamesRecomp") | https://github.com/BelmanteGu/SuperMarioWonderRecomp | `010ed7a596a621c15d3a8dfa5795ca8c3668b066` (main, 2026-10) | MIT; no files taken yet (layout ideas only) |
 | sm35recomp | https://github.com/sm35recomp/sm35recomp | local fork `sm35recomp/recomp/` (2026-12) | GPL-3.0-or-later |
-| bros35 | https://github.com/gminustwo/bros35 | `main` (`tools/patches.py`, `runtime/hle/practice.c`, `runtime/hle/offline.c`, 2026-12) | MIT |
+| bros35 | https://github.com/gminustwo/bros35 | `2b2028a3f838b78c882e1c671a1be9cf05111881` (`main`, 2026-12) | MIT, `games/sm35/server/LICENSE-bros35` |
 
 Third-party code that came with the LAS fork keeps its own license: `third_party/imgui` (MIT, trimmed to the core and
 the SDL3 / Metal / Vulkan backends) and `third_party/smaa` (MIT-style, `third_party/smaa/LICENSE.txt`). Added here:
@@ -30,8 +30,11 @@ Ported from **sm35recomp** (GPL-3.0-or-later) and **gminustwo/bros35** (MIT):
   - `runtime/nvn/bindless.{h,c}`, `runtime/nvn/maxwell/{shader.h,translate.c}`, `runtime/nvn/renderer.m`, `runtime/nvn/vulkan/exec.c`: Maxwell `TEX.B` bindless texture handle gathering and draw-time slot binding.
   - `runtime/services/bcat.c` (empty delivery cache stub), `runtime/services/hid_set.c` (`irs` empty IR camera stub), `runtime/hle/touch.c` (`GetTouchScreenStates<1,16>`).
   - `games/sm35/{versions.py,setup.py,sysdata.py,hle_symbols.txt,puff_impl.c}` and `games/sm35/events.c` (generalized to accept any configured event URL).
-- From **gminustwo/bros35** (MIT):
+- From **gminustwo/bros35** (`2b2028a3f838b78c882e1c671a1be9cf05111881`, MIT; license preserved in `games/sm35/server/LICENSE-bros35`):
   - `games/sm35/patches.py` and `games/sm35/practice.c`: Course Practice unlock and offline entry hooks, weak spectating hooks, and SM35-scoped `ProfanityFilter` / `nn::err` HLEs.
+  - `games/sm35/server/` (`bots.c`, `conn.c`, `core.c`, `ghosts.c`, `habits.c`, `lobby.c`, `match.c`, `match.h`, `nex.c`, `nexwire.c`, `nexwire.h`, `ranking.c`, `server.h`, `srv.h`, `stats.c`, `util.c`): embedded plain-C NEX + Eagle + 34-bot server core, extended with clean `srv_stop()` / `lobby_stop()` / `srv_selftest()` lifecycle hooks for in-place `SMM2 <-> SM35` hot-swaps.
+  - `games/sm35/bots_client.c`: adapted from `runtime/net/bots.c` for non-input bot message processing, spectating moving courses, and plain WebSocket `RPC_TILE_DEATH` relay reporting.
+  - Copyright notices from `gminustwo/bros35`'s `LICENSE` (Peiikai; PrimeRecomp contributors) are preserved verbatim in `games/sm35/server/LICENSE-bros35`.
 
 ## What was taken from LAS Recomp
 

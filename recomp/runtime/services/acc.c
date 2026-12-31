@@ -8,6 +8,8 @@
 #include "../net/online.h"
 #include "../net/token.h"
 
+extern bool sm35_net_id_token(char *out, size_t cap, uint64_t *pid_out);
+
 const uint8_t g_user_id[16] = {0x4c, 0x41, 0x52, 0x65, 0x63, 0x6f, 0x6d, 0x70, 0x01, 0, 0, 0, 0, 0, 0, 0x01};
 
 static void write_uid_list(IpcReq *req) {
@@ -78,14 +80,22 @@ static bool online_manager(IpcReq *req, IpcResp *resp) {
         const char *t = token;
         uint32_t n = sizeof token - 1;
         uint64_t shared;
-        if (net_account_shared(&shared)) {  // (ocw: none at all, as the console mod leaves the buffer)
-            if (b && b->size) memset((void *)(uintptr_t)b->addr, 0, b->size);
-            OUT(uint32_t, 0) = 0;
-            resp_size(resp, 4);
-            return true;
+        if (rt_is_sm35()) {
+            uint64_t pid = 0;
+            if (sm35_net_id_token(jwt, sizeof jwt, &pid)) {
+                t = jwt;
+                n = (uint32_t)strlen(jwt);
+            }
+        } else {
+            if (net_account_shared(&shared)) {  // (ocw: none at all, as the console mod leaves the buffer)
+                if (b && b->size) memset((void *)(uintptr_t)b->addr, 0, b->size);
+                OUT(uint32_t, 0) = 0;
+                resp_size(resp, 4);
+                return true;
+            }
+            if (net_real_sockets() && (n = (uint32_t)net_id_token(jwt, sizeof jwt))) t = jwt;
+            else n = sizeof token - 1;
         }
-        if (net_real_sockets() && (n = (uint32_t)net_id_token(jwt, sizeof jwt))) t = jwt;
-        else n = sizeof token - 1;
         if (b && b->size) {
             if (n > b->size) LOG("[acc] the ID token (%u bytes) does not fit the game's buffer (%llu)\n", n, (unsigned long long)b->size), n = (uint32_t)b->size;
             memset((void *)(uintptr_t)b->addr, 0, b->size);
@@ -113,6 +123,12 @@ static bool online_manager(IpcReq *req, IpcResp *resp) {
 // The network service account id GetAccountId answers (the game's own player id in Course World: it compares a user
 // record's player id with it for "this is me", e.g. My Info's Super World Delete).
 uint64_t acc_account_id(void) {
+    if (rt_is_sm35()) {
+        char tmp[2048];
+        uint64_t pid = 0;
+        if (sm35_net_id_token(tmp, sizeof tmp, &pid) && pid) return pid;
+        return 0x1234567890abcdefull;
+    }
     uint64_t shared;
     // (ocw: the one id the console mod gives every OCW player - OCW knows the player by the handshake token)
     if (net_account_shared(&shared)) return shared;

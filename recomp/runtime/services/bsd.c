@@ -106,12 +106,13 @@ static int recv_one(Sock *s, IpcBuf *data, IpcBuf *addr, uint32_t *alen, uint32_
     return (int)n;
 }
 
-void bsd_host_client(IpcReq *req, IpcResp *resp);  // bsd_host.c: real host sockets (backend local-nex)
+void bsd_host_client(IpcReq *req, IpcResp *resp);  // bsd_host.c: real host sockets (backend local-nex / SM35)
+extern bool sm35_net_online(void);
 
 static void client(Service *svc, IpcReq *req, IpcResp *resp) {
     (void)svc;
     bool lan = vlan_active();
-    if (!lan && net_real_sockets()) { bsd_host_client(req, resp); return; }
+    if (!lan && (rt_is_sm35() ? sm35_net_online() : net_real_sockets())) { bsd_host_client(req, resp); return; }
     static bool hooked;
     if (lan && !hooked) hooked = true, vlan_set_receiver(deliver);
     int32_t fd = req->data_size >= 4 ? IN(int32_t, 0) : -1;
